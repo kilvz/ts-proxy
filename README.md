@@ -36,6 +36,10 @@ second node) or any other VPN.
   below.
 - Modern dark/light UI with adaptive icon. Default state is empty — no
   preloaded hosts, forwards, or keys.
+- v0.8: battery/background status now refreshes live (on return from the
+  system popup and while the screen is open) instead of being read once at
+  startup; tidier "Always running" section with clearer guidance when a
+  phone maker's separate background setting applies.
 - v0.7 audit pass: forwards fully close on Stop/Logout, connection cap,
   calmer status polling (60 s) and log rendering, wake lock off by
   default, per-forward Delete button, stripped binaries in CI

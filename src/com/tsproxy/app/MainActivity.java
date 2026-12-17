@@ -12,6 +12,8 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.InputType;
@@ -39,6 +41,15 @@ public class MainActivity extends Activity implements LogBus.Listener {
     private ScrollView scroll, logScroll;
     private EditText hostField, keyField;
     private CheckBox wakeBox;
+    private TextView batteryView, batteryHint;
+    private Button batteryBtn;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    private final Runnable batteryPoll = new Runnable() {
+        public void run() {
+            refreshBatteryStatus();
+            uiHandler.postDelayed(this, 2000);
+        }
+    };
     private boolean dark;
     private int bg, card, text, muted, accent;
 
@@ -197,14 +208,18 @@ public class MainActivity extends Activity implements LogBus.Listener {
         c2.addView(label("FTP passive mode needs its data-port range forwarded too - SFTP over the SSH forward is easier. Details in the README.", 12, false, muted));
 
         LinearLayout c3 = cardBox(root, "Always running");
-        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
-        boolean exempt = Build.VERSION.SDK_INT < 23 || pm.isIgnoringBatteryOptimizations(getPackageName());
-        c3.addView(label("Battery optimization exempt: " + (exempt ? "YES" : "NO - tap below, Android may kill the proxy"),
-                14, true, exempt ? accent : 0xFFDC2626));
+        batteryView = label("", 14, true, text);
+        c3.addView(batteryView);
+        batteryHint = label("", 12, false, muted);
+        c3.addView(batteryHint);
         LinearLayout row3 = new LinearLayout(this);
-        Button batt = btn("Battery exemption", true), appset = btn("App settings", false);
-        row3.addView(batt); row3.addView(appset); c3.addView(row3);
-        c3.addView(label("Also enable Autostart + unrestricted battery for TS Proxy in system settings, and lock it in Recents. That plus the exemption above is what keeps it running.", 12, false, muted));
+        batteryBtn = btn("Allow background running", true);
+        Button appset = btn("App settings", false);
+        row3.addView(batteryBtn); row3.addView(appset); c3.addView(row3);
+        c3.addView(label("Recommended: 1) Allow background running above. "
+                + "2) In App settings, enable Autostart and set battery to Unrestricted "
+                + "(wording varies by phone). 3) Lock TS Proxy in Recents.", 12, false, muted));
+        refreshBatteryStatus();
 
         LinearLayout cUp = cardBox(root, "Updates");
         final TextView updateView = label("Version " + Updater.currentVersion(this)
@@ -292,7 +307,17 @@ public class MainActivity extends Activity implements LogBus.Listener {
             cm.setPrimaryClip(ClipData.newPlainText("proxy", "socks5h://127.0.0.1:1055"));
             Toast.makeText(MainActivity.this, "Copied socks5h://127.0.0.1:1055", Toast.LENGTH_SHORT).show();
         }});
-        batt.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+        batteryBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            if (isBatteryExempt()) {
+                // Already granted: open the system list so the user can verify/change it.
+                try {
+                    startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+                } catch (Exception e) {
+                    Toast.makeText(MainActivity.this,
+                            "Background running already allowed", Toast.LENGTH_SHORT).show();
+                }
+                return;
+            }
             try {
                 Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
                 i.setData(Uri.parse("package:" + getPackageName()));
@@ -300,6 +325,11 @@ public class MainActivity extends Activity implements LogBus.Listener {
             } catch (Exception e) {
                 startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
             }
+            // The system popup may return without pausing us, and some OEM skins
+            // apply the grant with a delay: re-check a few times after the tap.
+            uiHandler.postDelayed(new Runnable() { public void run() { refreshBatteryStatus(); } }, 600);
+            uiHandler.postDelayed(new Runnable() { public void run() { refreshBatteryStatus(); } }, 2000);
+            uiHandler.postDelayed(new Runnable() { public void run() { refreshBatteryStatus(); } }, 5000);
         }});
         appset.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
@@ -458,8 +488,40 @@ public class MainActivity extends Activity implements LogBus.Listener {
         }
     }
 
-    @Override protected void onResume() { super.onResume(); LogBus.add(this); refreshForwards(); updateAuthUi(); lastDeviceSig=""; refreshDevices(); }
-    @Override protected void onPause() { LogBus.remove(this); super.onPause(); }
+    private boolean isBatteryExempt() {
+        if (Build.VERSION.SDK_INT < 23) return true;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        return pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+    }
+
+    private void refreshBatteryStatus() {
+        if (batteryView == null) return;
+        boolean exempt = isBatteryExempt();
+        batteryView.setText(exempt
+                ? "Background running: ALLOWED"
+                : "Background running: NOT ALLOWED");
+        batteryView.setTextColor(exempt ? accent : 0xFFDC2626);
+        batteryHint.setText(exempt
+                ? "Android battery optimization is off for TS Proxy, so the proxy "
+                        + "can keep running in the background."
+                : "Tap Allow below and choose Allow in the system popup. If you already "
+                        + "allowed it but this still says NOT ALLOWED, your phone maker uses "
+                        + "a separate background setting: open App settings, then set battery "
+                        + "to Unrestricted and enable Autostart for TS Proxy.");
+        if (batteryBtn != null)
+            batteryBtn.setText(exempt ? "Battery settings" : "Allow background running");
+    }
+
+    @Override protected void onResume() {
+        super.onResume(); LogBus.add(this); refreshForwards(); updateAuthUi();
+        lastDeviceSig = ""; refreshDevices(); refreshBatteryStatus();
+        uiHandler.removeCallbacks(batteryPoll);
+        uiHandler.postDelayed(batteryPoll, 2000);
+    }
+    @Override protected void onPause() {
+        uiHandler.removeCallbacks(batteryPoll);
+        LogBus.remove(this); super.onPause();
+    }
 
     private long lastUiAt = 0;
     public void onLog(final String all) {
