@@ -27,6 +27,7 @@ if [ ! -f "$APP/jniLibs/arm64-v8a/libtailscaled.so" ]; then
   "$APP/fetch-tailscale.sh"
 fi
 
+mkdir -p "$APP/assets"
 rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/res" "$WORK/gen" "$(dirname "$OUT")"
 "$BT/aapt2" compile --dir "$APP/res" -o "$WORK/res/res.zip"
 "$BT/aapt2" link -o "$WORK/app-unsigned.apk" -I "$PLATFORM" \
