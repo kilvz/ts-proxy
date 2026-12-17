@@ -25,6 +25,9 @@ jobs:
           yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
           "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0"
 
+      - name: Install llvm-strip (arm64 binary stripping)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq llvm
+
       - name: Fetch pinned Tailscale binaries
         run: ./fetch-tailscale.sh
 

@@ -17,6 +17,11 @@ cp "$TMP/tailscale_${TS_VERSION}_arm64/tailscaled" "$APP/jniLibs/arm64-v8a/libta
 cp "$TMP/tailscale_${TS_VERSION}_arm64/tailscale"  "$APP/jniLibs/arm64-v8a/libtailscale-cli.so"
 chmod +x "$APP/jniLibs/arm64-v8a/"*.so
 # Strip symbols: unstripped binaries make the APK ~71 MB, stripped ~49 MB.
-if command -v llvm-strip >/dev/null 2>&1; then llvm-strip "$APP/jniLibs/arm64-v8a/"*.so || true
-elif command -v strip >/dev/null 2>&1; then strip "$APP/jniLibs/arm64-v8a/"*.so || true; fi
+STRIP=""
+for c in llvm-strip llvm-strip-18 llvm-strip-17 llvm-strip-16 llvm-strip-15 llvm-strip-14 aarch64-linux-gnu-strip; do
+  if command -v "$c" >/dev/null 2>&1; then STRIP="$c"; break; fi
+done
+if [ -n "$STRIP" ]; then "$STRIP" "$APP/jniLibs/arm64-v8a/"*.so && echo "stripped with $STRIP";
+else echo "WARNING: no arm64-capable strip found, APK will be ~71 MB"; fi
+ls -lh "$APP/jniLibs/arm64-v8a/"
 echo "Tailscale $TS_VERSION installed into jniLibs/arm64-v8a/"
