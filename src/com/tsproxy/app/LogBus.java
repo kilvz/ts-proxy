@@ -23,10 +23,16 @@ public class LogBus {
     public static synchronized void add(Listener l) { LISTENERS.add(l); l.onLog(BUF.toString()); }
     public static synchronized void remove(Listener l) { LISTENERS.remove(l); }
 
+    public static String snapshot() {
+        synchronized (LogBus.class) { return BUF.toString(); }
+    }
+
     public static void log(String line) {
         final String all;
+        String stamp = new java.text.SimpleDateFormat("HH:mm:ss",
+                java.util.Locale.US).format(new java.util.Date());
         synchronized (LogBus.class) {
-            BUF.append(line).append('\n');
+            BUF.append(stamp).append(' ').append(line).append('\n');
             if (BUF.length() > 20000) BUF.delete(0, BUF.length() - 20000);
             all = BUF.toString();
         }

@@ -36,6 +36,8 @@ public class MainActivity extends Activity implements LogBus.Listener {
     private LinearLayout devicesBox, forwardsBox;
     private TextView selectedView, resultView;
     private String selectedHost = "";
+    private String selectedIp = "";
+    private TextView hermesDeviceView;
     private String lastDeviceSig = "";
     private Button openLoginBtn, loginBtn, logoutBtn;
     private TextView loginHelp;
@@ -203,35 +205,57 @@ public class MainActivity extends Activity implements LogBus.Listener {
         }});
 
 
-        LinearLayout cHermes = cardBox(root, "Hermes setup helper");
-        cHermes.addView(label("Tap your Hermes device above, enter its SSH login, and TS Proxy "
-                + "creates the SSH forward and fetches the Hermes session token for you. "
-                + "The password is used once and never stored.", 13, false, muted));
-        final EditText hermesUser = input("SSH username", "", false, false);
-        final EditText hermesPass = input("SSH password (not stored)", "", true, false);
+        final LinearLayout cHermes = cardBox(root, "Hermes setup helper");
+        cHermes.addView(label("What is this for? The Hermes session token is stored in a file "
+                + "on your server (~/.hermes/.env). To read it for you, TS Proxy must log in "
+                + "to that server once over SSH - that is what the SSH username/password below "
+                + "are for: the same login you use in an SSH app to reach the server (not a "
+                + "Hermes password). It is used for this one fetch only and is never stored.",
+                13, false, muted));
+        cHermes.addView(label("How: 1) Tap your Hermes device in the list above. "
+                + "2) Enter its SSH username/password. 3) Tap Fetch - the token appears in "
+                + "the token field below, ready to copy into the Hermes app.", 13, false, muted));
+        hermesDeviceView = label("Selected device: none yet - tap it in the list above.",
+                14, true, accent);
+        cHermes.addView(hermesDeviceView);
+        final EditText hermesUser = input("SSH username of the server (e.g. your Linux login)", "", false, false);
+        final EditText hermesPass = input("SSH password of the server (used once, not stored)", "", true, false);
         final EditText hermesPort = input("Hermes gateway port", "9120", false, true);
         cHermes.addView(hermesUser); cHermes.addView(hermesPass); cHermes.addView(hermesPort);
         final CheckBox hermesCreate = new CheckBox(this);
         hermesCreate.setText("Create token on server if missing");
         hermesCreate.setTextColor(text);
         cHermes.addView(hermesCreate);
-        final TextView hermesResult = label("", 14, false, text);
-        hermesResult.setTextIsSelectable(true);
-        final String[] hermesToken = {""};
-        final String[] hermesFields = {""};
+        final TextView hermesStatus = label("", 14, true, accent);
+        cHermes.addView(hermesStatus);
         LinearLayout hermesRow = new LinearLayout(this);
-        Button hermesFetch = btn("Fetch Hermes token", true);
-        final Button hermesCopyToken = btn("Copy token", false);
-        final Button hermesCopyFields = btn("Copy fields", false);
-        hermesCopyToken.setVisibility(View.GONE);
-        hermesCopyFields.setVisibility(View.GONE);
+        final Button hermesFetch = btn("Fetch Hermes token", true);
         hermesRow.addView(hermesFetch);
         cHermes.addView(hermesRow);
+        cHermes.addView(label("Hermes session token (appears here after Fetch):", 13, true, text));
+        final EditText hermesTokenField = input("Token will appear here", "", false, false);
+        hermesTokenField.setKeyListener(null);
+        hermesTokenField.setTextIsSelectable(true);
+        hermesTokenField.setSelectAllOnFocus(true);
+        cHermes.addView(hermesTokenField);
+        final String[] hermesToken = {""};
+        final String[] hermesFields = {""};
         LinearLayout hermesRow2 = new LinearLayout(this);
+        final Button hermesCopyToken = btn("Copy token", true);
+        final Button hermesCopyFields = btn("Copy fields", false);
+        hermesCopyToken.setEnabled(false);
+        hermesCopyFields.setEnabled(false);
         hermesRow2.addView(hermesCopyToken); hermesRow2.addView(hermesCopyFields);
         cHermes.addView(hermesRow2);
+        final TextView hermesResult = label("", 14, false, text);
+        hermesResult.setTextIsSelectable(true);
         cHermes.addView(hermesResult);
         hermesCopyToken.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            if (hermesToken[0].isEmpty()) {
+                hermesStatus.setTextColor(0xFFDC2626);
+                hermesStatus.setText("No token yet - tap Fetch Hermes token first.");
+                return;
+            }
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("hermes-token", hermesToken[0]));
             Toast.makeText(MainActivity.this, "Hermes token copied - paste it into the Hermes app", Toast.LENGTH_LONG).show();
@@ -243,50 +267,72 @@ public class MainActivity extends Activity implements LogBus.Listener {
         }});
         hermesFetch.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
             final String host = selectedHost;
+            final String sshHost = selectedIp.isEmpty() ? selectedHost : selectedIp;
             if (host.isEmpty()) {
+                hermesStatus.setTextColor(0xFFDC2626);
+                hermesStatus.setText("No device selected: tap your Hermes device in the "
+                        + "'Your Tailscale devices' list above, then tap Fetch again.");
+                scrollToHermes(cHermes);
                 Toast.makeText(MainActivity.this, "Tap your Hermes device in the list above first", Toast.LENGTH_LONG).show();
                 return;
             }
             final String user = hermesUser.getText().toString().trim();
             if (user.isEmpty()) {
-                Toast.makeText(MainActivity.this, "Enter the SSH username", Toast.LENGTH_LONG).show();
+                hermesStatus.setTextColor(0xFFDC2626);
+                hermesStatus.setText("Enter the SSH username of " + host
+                        + " (your Linux login on that server).");
+                hermesUser.requestFocus();
                 return;
             }
             int gp;
             try { gp = Integer.parseInt(hermesPort.getText().toString().trim()); }
             catch (Exception e) { gp = -1; }
             if (gp < 1 || gp > 65535) {
-                Toast.makeText(MainActivity.this, "Enter the Hermes gateway port (e.g. 9120)", Toast.LENGTH_LONG).show();
+                hermesStatus.setTextColor(0xFFDC2626);
+                hermesStatus.setText("Enter the Hermes gateway port (e.g. 9120).");
+                hermesPort.requestFocus();
                 return;
             }
             final int gatewayPort = gp;
             final char[] password = hermesPass.getText().toString().toCharArray();
-            hermesPass.setText("");
             if (password.length == 0) {
-                Toast.makeText(MainActivity.this, "Enter the SSH password", Toast.LENGTH_LONG).show();
+                hermesStatus.setTextColor(0xFFDC2626);
+                hermesStatus.setText("Enter the SSH password of " + host
+                        + " (used once to read the token, never stored).");
+                hermesPass.requestFocus();
                 return;
             }
+            hermesPass.setText("");
             // Reuse an existing SSH forward to this host, else create one
             // (prefer 20000 so the Hermes app settings stay stable).
             int localSsh = -1;
             for (ForwardManager.Forward f : ForwardManager.load(MainActivity.this))
-                if (f.host.equals(host) && f.remotePort == 22) localSsh = f.localPort;
+                if ((f.host.equals(host) || f.host.equals(sshHost)) && f.remotePort == 22)
+                    localSsh = f.localPort;
             if (localSsh < 0) {
                 localSsh = isLocalPortFree(20000) ? 20000 : freeLocalPort();
                 if (localSsh < 0) {
-                    Toast.makeText(MainActivity.this, "No free local port for the SSH forward", Toast.LENGTH_LONG).show();
+                    hermesStatus.setTextColor(0xFFDC2626);
+                    hermesStatus.setText("No free local port for the SSH forward.");
                     java.util.Arrays.fill(password, '\0');
                     return;
                 }
                 addForward(localSsh, host, 22, "Hermes SSH");
             }
             final int sshLocal = localSsh;
-            hermesResult.setText("Connecting to " + host + " over SSH through your tailnet...");
-            hermesCopyToken.setVisibility(View.GONE);
-            hermesCopyFields.setVisibility(View.GONE);
+            hermesFetch.setEnabled(false);
+            hermesFetch.setText("Fetching...");
+            hermesToken[0] = ""; hermesFields[0] = "";
+            hermesTokenField.setText("");
+            hermesCopyToken.setEnabled(false);
+            hermesCopyFields.setEnabled(false);
+            hermesResult.setText("");
+            hermesStatus.setTextColor(accent);
+            hermesStatus.setText("Starting fetch from " + host + "...");
+            scrollToHermes(cHermes);
             final String knownFp = getSharedPreferences("tsproxy", MODE_PRIVATE)
                     .getString("hermesHostKey_" + host, "");
-            HermesHelper.fetch(host, user, password, gatewayPort, hermesCreate.isChecked(),
+            HermesHelper.fetch(sshHost, user, password, gatewayPort, hermesCreate.isChecked(),
                     knownFp,
                     new HermesHelper.HostKeyConfirm() {
                         public boolean confirm(final String fingerprint, String prompt) {
@@ -322,35 +368,63 @@ public class MainActivity extends Activity implements LogBus.Listener {
                         }
                     },
                     new HermesHelper.Callback() {
+                        public void onStatus(final String step) {
+                            LogBus.log("[hermes] " + step);
+                            runOnUiThread(new Runnable() { public void run() {
+                                hermesStatus.setTextColor(accent);
+                                hermesStatus.setText(step);
+                            }});
+                        }
                         public void onResult(final String token, final boolean serveOk,
                                              final String fingerprint) {
                             java.util.Arrays.fill(password, '\0');
+                            LogBus.log("[hermes] token fetched from " + host
+                                    + " (serve listening=" + serveOk + ")");
                             runOnUiThread(new Runnable() { public void run() {
                                 if (!fingerprint.isEmpty())
                                     getSharedPreferences("tsproxy", MODE_PRIVATE).edit()
                                             .putString("hermesHostKey_" + host, fingerprint).apply();
                                 hermesToken[0] = token;
+                                hermesTokenField.setText(token);
                                 hermesFields[0] = "Hermes app fields:\n"
                                         + "SSH host: 127.0.0.1\nSSH port: " + sshLocal + "\n"
                                         + "SSH user: " + user + "\n"
                                         + "Gateway host: 127.0.0.1\nGateway port: " + gatewayPort + "\n"
                                         + "Sign-in method: Token";
+                                hermesStatus.setTextColor(accent);
+                                hermesStatus.setText("Done - token fetched. It is in the token "
+                                        + "field above and already copied to your clipboard.");
                                 hermesResult.setText(hermesFields[0]
-                                        + "\nSession token: " + token
                                         + (serveOk
                                                 ? "\n\nHermes serve is listening on port " + gatewayPort
                                                         + " - paste the token into the Hermes app and Connect."
                                                 : "\n\nWARNING: nothing is listening on port " + gatewayPort
                                                         + " on " + host + ". Start it there with:\n"
                                                         + "hermes serve --host 127.0.0.1 --port " + gatewayPort));
-                                hermesCopyToken.setVisibility(View.VISIBLE);
-                                hermesCopyFields.setVisibility(View.VISIBLE);
+                                hermesCopyToken.setEnabled(true);
+                                hermesCopyFields.setEnabled(true);
+                                hermesFetch.setEnabled(true);
+                                hermesFetch.setText("Fetch Hermes token");
+                                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                                cm.setPrimaryClip(ClipData.newPlainText("hermes-token", token));
+                                Toast.makeText(MainActivity.this,
+                                        "Hermes token fetched and copied", Toast.LENGTH_LONG).show();
+                                scrollToHermes(cHermes);
                             }});
                         }
                         public void onError(final String message) {
                             java.util.Arrays.fill(password, '\0');
+                            LogBus.log("[hermes] fetch failed: " + message);
                             runOnUiThread(new Runnable() { public void run() {
+                                hermesStatus.setTextColor(0xFFDC2626);
+                                hermesStatus.setText("Fetch failed - see below.");
                                 hermesResult.setText(message);
+                                hermesFetch.setEnabled(true);
+                                hermesFetch.setText("Fetch Hermes token");
+                                Toast.makeText(MainActivity.this,
+                                        "Hermes fetch failed - reason shown in the helper card",
+                                        Toast.LENGTH_LONG).show();
+                                scrollToHermes(cHermes);
                             }});
                         }
                     });
@@ -415,7 +489,9 @@ public class MainActivity extends Activity implements LogBus.Listener {
         c4.addView(logScroll);
         toggleLog.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
-                logScroll.setVisibility(logScroll.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+                boolean show = logScroll.getVisibility() != View.VISIBLE;
+                logScroll.setVisibility(show ? View.VISIBLE : View.GONE);
+                if (show) refreshLogView();
             }
         });
 
@@ -539,6 +615,13 @@ public class MainActivity extends Activity implements LogBus.Listener {
         return -1;
     }
 
+    private void scrollToHermes(final View card) {
+        if (scroll == null || card == null) return;
+        scroll.post(new Runnable() { public void run() {
+            scroll.smoothScrollTo(0, Math.max(0, card.getTop() - dp(8)));
+        }});
+    }
+
     private void refreshDevices() {
         if (devicesBox == null) return;
         StringBuilder sig = new StringBuilder();
@@ -563,7 +646,11 @@ public class MainActivity extends Activity implements LogBus.Listener {
             b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
             b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                 selectedHost = d.dns.isEmpty() ? d.host : d.dns;
+                selectedIp = d.ip == null ? "" : d.ip.trim();
                 selectedView.setText("Selected: " + d.host + "  (" + selectedHost + ")");
+                if (hermesDeviceView != null)
+                    hermesDeviceView.setText("Selected device: " + d.host
+                            + (selectedIp.isEmpty() ? "" : "  (" + selectedIp + ")"));
             }});
             LinearLayout r = new LinearLayout(this); r.addView(b);
             devicesBox.addView(r);
@@ -600,6 +687,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
             Toast.makeText(this, "Local port " + lp + " already used", Toast.LENGTH_LONG).show(); return;
         }
         list.add(new ForwardManager.Forward(lp, host, rp, lab));
+        LogBus.log("[fwd] added 127.0.0.1:" + lp + " -> " + host + ":" + rp);
         ForwardManager.save(this, list);
         refreshForwards(); reloadService();
         Toast.makeText(this, "Added 127.0.0.1:" + lp + " -> " + host + ":" + rp, Toast.LENGTH_SHORT).show();
@@ -669,6 +757,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
                 for (int i = list.size() - 1; i >= 0; i--)
                     if (list.get(i).localPort == f.localPort) list.remove(i);
                 ForwardManager.save(MainActivity.this, list);
+                LogBus.log("[fwd] deleted " + addr);
                 refreshForwards(); reloadService();
                 Toast.makeText(MainActivity.this, "Deleted " + addr, Toast.LENGTH_SHORT).show();
             }});
@@ -705,7 +794,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
 
     @Override protected void onResume() {
         super.onResume(); LogBus.add(this); refreshForwards(); updateAuthUi();
-        lastDeviceSig = ""; refreshDevices(); refreshBatteryStatus();
+        lastDeviceSig = ""; refreshDevices(); refreshBatteryStatus(); refreshLogView();
         uiHandler.removeCallbacks(batteryPoll);
         uiHandler.postDelayed(batteryPoll, 2000);
     }
@@ -714,14 +803,35 @@ public class MainActivity extends Activity implements LogBus.Listener {
         LogBus.remove(this); super.onPause();
     }
 
+    private void refreshLogView() {
+        if (logView == null || logScroll == null) return;
+        String all = LogBus.snapshot();
+        logView.setText(all.isEmpty()
+                ? "(no log lines yet - start TS Proxy, create a forward, or fetch a Hermes token)"
+                : all);
+        logScroll.post(new Runnable() { public void run() {
+            logScroll.fullScroll(View.FOCUS_DOWN); } });
+    }
+
     private long lastUiAt = 0;
+    private boolean logRefreshPending = false;
     public void onLog(final String all) {
         long now = System.currentTimeMillis();
-        if (now - lastUiAt < 400 && LogBus.enrolled) return;
+        if (now - lastUiAt < 400 && LogBus.enrolled) {
+            // Throttled: still schedule one trailing refresh so the last
+            // lines are never dropped from the visible log.
+            if (!logRefreshPending) {
+                logRefreshPending = true;
+                uiHandler.postDelayed(new Runnable() { public void run() {
+                    logRefreshPending = false; refreshLogView();
+                }}, 450);
+            }
+            return;
+        }
         lastUiAt = now;
         runOnUiThread(new Runnable() { public void run() {
             if (logView == null) return;
-            if (logScroll.getVisibility() == View.VISIBLE) logView.setText(all);
+            if (logScroll.getVisibility() == View.VISIBLE) refreshLogView();
             statusView.setText((LogBus.running ? "[ON] " : "[OFF] ") + LogBus.status);
             updateAuthUi(); refreshDevices();
             if (accountView != null) {

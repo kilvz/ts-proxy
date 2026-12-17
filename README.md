@@ -34,12 +34,20 @@ second node) or any other VPN.
 - **Automatic update check** (GitHub build): checks GitHub Releases, and on
   your tap downloads and installs the newer APK. See the Play Store note
   below.
-- **Hermes setup helper** (v0.10): tap the device running Hermes Agent,
-  enter its SSH username/password once, and TS Proxy creates the SSH forward
+- **Hermes setup helper** (v0.10, improved in v0.11): tap the device running
+  Hermes Agent, enter its SSH username/password once (the server's SSH login,
+  used one time to read the token file and never stored), and TS Proxy creates
+  the SSH forward
   (preferring local port 20000) and fetches the Hermes dashboard session
   token (`HERMES_DASHBOARD_SESSION_TOKEN` from `~/.hermes/.env`) over SSH
   through your tailnet, then shows the exact Hermes app fields with
-  copy buttons. The password is used for that one fetch and never stored;
+  copy buttons. v0.11 shows step-by-step fetch status in the card, puts the
+  token in a dedicated copyable token field (auto-copied on success), surfaces
+  the exact failure reason instead of failing silently, supports
+  keyboard-interactive (PAM) SSH login, and connects to the device's tailnet
+  IP. The Log card now renders the buffered log when opened (daemon, forward
+  and Hermes fetch events, timestamped, no secrets) instead of staying blank
+  until the next event. The password is used for that one fetch and never stored;
   the SSH host key fingerprint is shown for confirmation on first use and
   remembered (a changed key warns again). Optionally creates the token on
   the server if missing, and warns if `hermes serve` is not listening on
