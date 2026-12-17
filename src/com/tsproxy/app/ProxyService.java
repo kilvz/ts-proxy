@@ -10,6 +10,10 @@ import android.os.Build;
 import android.os.IBinder;
 import android.os.PowerManager;
 import android.content.SharedPreferences;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkRequest;
 
 import java.io.BufferedReader;
 import java.io.File;
@@ -29,6 +33,7 @@ public class ProxyService extends Service {
     private String lastAuthKey = "";
     private String lastHostname = "ts-proxy";
     private volatile boolean polling = false;
+    private ConnectivityManager.NetworkCallback netCallback;
     private static final Pattern URL_RE = Pattern.compile("https://login\\.tailscale\\.com/[^\\s\"']+");
 
     @Override public IBinder onBind(Intent i) { return null; }
@@ -88,6 +93,7 @@ public class ProxyService extends Service {
             .putBoolean("autostart", true).putString("hostname", lastHostname).apply();
         HealthReceiver.schedule(this);
         acquireWakeLock();
+        holdNetwork();
         if (Build.VERSION.SDK_INT >= 29)
             startForeground(1, notif("Starting..."), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         else startForeground(1, notif("Starting..."));
@@ -101,6 +107,56 @@ public class ProxyService extends Service {
     }
 
     private static String str(String s) { return s == null ? "" : s.trim(); }
+
+    // Hold an explicit NetworkRequest while the proxy runs. Without it,
+    // Android is free to release/re-establish the cellular data connection
+    // (PDN) when the screen is off or traffic is idle; every re-establish
+    // can hand out a new IPv4/IPv6 address, which tailscaled's netmon
+    // sees as a "link change" and reacts to by rebinding magicsock and
+    // closing its control/DERP system connections. Holding the request
+    // keeps the default network up and stable. It does not bind the
+    // process to one network, so Wi-Fi<->cellular handover still works;
+    // callbacks are logged so link changes can be correlated in the log.
+    private void holdNetwork() {
+        if (netCallback != null) return;
+        try {
+            final ConnectivityManager cm =
+                (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            NetworkRequest req = new NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .build();
+            netCallback = new ConnectivityManager.NetworkCallback() {
+                @Override public void onAvailable(Network n) {
+                    LogBus.log("[net] network available " + n);
+                }
+                @Override public void onLost(Network n) {
+                    LogBus.log("[net] network lost " + n
+                        + " (tailscaled will log a link change)");
+                }
+                @Override public void onLinkPropertiesChanged(Network n,
+                        android.net.LinkProperties lp) {
+                    LogBus.log("[net] link properties changed " + n + " "
+                        + lp.getInterfaceName() + " " + lp.getLinkAddresses());
+                }
+            };
+            cm.requestNetwork(req, netCallback);
+            LogBus.log("[net] holding network request (keeps data connection up)");
+        } catch (Exception e) {
+            LogBus.log("[net] holdNetwork failed: " + e.getMessage());
+            netCallback = null;
+        }
+    }
+
+    private void releaseNetwork() {
+        if (netCallback == null) return;
+        try {
+            ConnectivityManager cm =
+                (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(netCallback);
+        } catch (Exception ignored) {}
+        netCallback = null;
+    }
 
     private Notification notif(String text) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
@@ -172,6 +228,12 @@ public class ProxyService extends Service {
             pb.redirectErrorStream(true);
             pb.environment().put("HOME", files.getAbsolutePath());
             pb.environment().put("TMPDIR", getCacheDir().getAbsolutePath());
+            // Android/cellular has no UPnP gateway and no useful port
+            // list; the portmapper's periodic gateway probes only add
+            // dial churn that can coincide with netmon link changes.
+            pb.environment().put("TS_DISABLE_PORTMAPPER", "1");
+            pb.environment().put("TS_DISABLE_UPNP", "1");
+            pb.environment().put("TS_DEBUG_DISABLE_PORTLIST", "1");
             daemon = pb.start();
             LogBus.running = true;
             setStatus("tailscaled started, waiting for socket...");
@@ -413,6 +475,7 @@ public class ProxyService extends Service {
         getSharedPreferences("tsproxy", MODE_PRIVATE).edit().putBoolean("autostart", false).apply();
         ForwardManager.stopAll();
         releaseWakeLock();
+        releaseNetwork();
         LogBus.log("[app] stopping...");
         if (daemon != null) daemon.destroy();
         LogBus.running = false;
@@ -426,6 +489,7 @@ public class ProxyService extends Service {
         stopRequested = true;
         ForwardManager.stopAll();
         releaseWakeLock();
+        releaseNetwork();
         if (daemon != null) daemon.destroy();
         LogBus.running = false;
         super.onDestroy();

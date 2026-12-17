@@ -58,6 +58,18 @@ second node) or any other VPN.
   the gateway port. SSH is provided by the
   [JSch](https://github.com/mwiede/jsch) library (Revised BSD, pinned and
   SHA256-verified at build time by `fetch-jsch.sh`).
+- **Link-change resilience (v0.15)**: on cellular, Android can churn the
+  data interface (IPv6 prefix/address rotation, PDN re-establish) even
+  with Wi-Fi off; the embedded Linux `tailscaled` sees each churn via
+  netlink as a "link change", rebinds, and reconnects DERP/control.
+  Forwards now survive that window: the upstream SOCKS dial retries with
+  backoff (client bytes stay buffered, so the client app just sees a
+  slower connect), TCP keepalive is on, a forward listener that dies
+  restarts itself, the service holds a `NetworkRequest` so Android does
+  not release the data connection while idle, and the daemon runs with
+  portmapper/UPnP/portlist disabled. An already-established TCP session
+  still cannot survive the phone's IP actually changing - the client app
+  must reconnect, but new connections succeed without manual restart.
 - **Tabs (v0.14)**: Proxy (connection/login/start-stop), Forwards (device
   picker + forwards), Hermes (setup helper with its own device list), and
   More (always-running, updates, log). The selected tab is remembered.

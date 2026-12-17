@@ -145,19 +145,28 @@ public class ForwardManager {
     }
 
     private static void serve(final Forward f) {
-        try {
-            f.server = new ServerSocket(f.localPort, 50, InetAddress.getByName("127.0.0.1"));
-            f.state = "listening";
-            LogBus.log("[fwd] 127.0.0.1:" + f.localPort + " -> " + f.host + ":" + f.remotePort + " listening");
-            while (f.alive) {
-                final Socket client = f.server.accept();
-                LogBus.log("[fwd] " + f.localPort + " connection from "
-                        + client.getRemoteSocketAddress());
-                new Thread(new Runnable() { public void run() { handle(f, client); } }).start();
+        // Listener resilience: a transient bind/accept failure (or the OS
+        // tearing sockets down on a network change) must not kill the
+        // forward permanently - retry while the forward is enabled.
+        while (f.alive) {
+            try {
+                f.server = new ServerSocket(f.localPort, 50, InetAddress.getByName("127.0.0.1"));
+                f.server.setReuseAddress(true);
+                f.state = "listening";
+                LogBus.log("[fwd] 127.0.0.1:" + f.localPort + " -> " + f.host + ":" + f.remotePort + " listening");
+                while (f.alive) {
+                    final Socket client = f.server.accept();
+                    LogBus.log("[fwd] " + f.localPort + " connection from "
+                            + client.getRemoteSocketAddress());
+                    new Thread(new Runnable() { public void run() { handle(f, client); } }).start();
+                }
+            } catch (Exception e) {
+                if (!f.alive) break;
+                f.state = "retrying";
+                LogBus.log("[fwd] " + f.localPort + " listener error " + e + " - retrying in 2s");
+                try { if (f.server != null) f.server.close(); } catch (Exception ignored) {}
+                try { Thread.sleep(2000); } catch (Exception ignored) {}
             }
-        } catch (Exception e) {
-            if (f.alive) { f.state = "error: " + e.getMessage();
-                LogBus.log("[fwd] " + f.localPort + " error " + e); }
         }
     }
 
@@ -174,8 +183,10 @@ public class ForwardManager {
         long downBytes = 0;
         try {
             client.setTcpNoDelay(true);
-            upstream = socksConnect(f.host, f.remotePort);
+            try { client.setKeepAlive(true); } catch (Exception ignored) {}
+            upstream = socksConnectWithRetry(f);
             upstream.setTcpNoDelay(true);
+            try { upstream.setKeepAlive(true); } catch (Exception ignored) {}
             CLIENTS.add(upstream); f.clients.add(upstream);
             LogBus.log("[fwd] " + f.localPort + " -> " + f.host + ":" + f.remotePort
                     + " connected in " + (System.currentTimeMillis() - started) + "ms");
@@ -215,10 +226,41 @@ public class ForwardManager {
         return total;
     }
 
+    // Resilience across tailscaled "link change" rebinds: when Android's
+    // cellular interface churns (IPv6 prefix/address rotation, PDN
+    // re-establish, DERP reconnect), a SOCKS dial can fail fast
+    // (reply 1 / deadline) for a few seconds even though the tailnet path
+    // recovers by itself. The client's bytes are still buffered in its
+    // socket (we have not read any), so re-dialing the upstream is safe
+    // and invisible to the client app - it just sees a slower connect
+    // instead of a timeout. Bounded: 6 attempts over ~20s worst case.
+    private static Socket socksConnectWithRetry(Forward f) throws Exception {
+        long[] backoff = {400, 800, 1500, 2500, 4000};
+        Exception last = null;
+        for (int attempt = 0; attempt <= backoff.length; attempt++) {
+            if (!f.alive) throw new Exception("forward stopped");
+            try {
+                return socksConnect(f.host, f.remotePort);
+            } catch (Exception e) {
+                last = e;
+                if (attempt == backoff.length) break;
+                LogBus.log("[fwd] " + f.localPort + " dial attempt " + (attempt + 1)
+                        + " failed (" + e.getMessage() + ") - retrying in "
+                        + backoff[attempt] + "ms (link change?)");
+                Thread.sleep(backoff[attempt]);
+            }
+        }
+        throw last;
+    }
+
     // SOCKS5 CONNECT with domain name (remote DNS / MagicDNS) via local tailscaled proxy.
     private static Socket socksConnect(String host, int port) throws Exception {
-        Socket s = new Socket("127.0.0.1", 1055);
-        s.setSoTimeout(20000);
+        Socket s = new Socket();
+        s.connect(new java.net.InetSocketAddress("127.0.0.1", 1055), 3000);
+        // Per-attempt cap: during a link-change rebind the dial otherwise
+        // hangs ~5-20s; failing at 7s lets the retry loop above re-dial
+        // on the recovered path sooner.
+        s.setSoTimeout(7000);
         OutputStream out = s.getOutputStream();
         InputStream in = s.getInputStream();
         out.write(new byte[]{5, 1, 0}); out.flush();
@@ -230,7 +272,8 @@ public class ForwardManager {
         out.write(hb.length); out.write(hb);
         out.write((port >> 8) & 0xff); out.write(port & 0xff); out.flush();
         byte[] head = readN(in, 4);
-        if (head[1] != 0) throw new Exception("SOCKS5 connect reply " + head[1]);
+        if (head[1] != 0) { try { s.close(); } catch (Exception ignored) {}
+            throw new Exception("SOCKS5 connect reply " + head[1]); }
         int atyp = head[3];
         if (atyp == 1) readN(in, 4);
         else if (atyp == 3) { int len = in.read(); readN(in, len); }
