@@ -45,9 +45,13 @@ second node) or any other VPN.
   token in a dedicated copyable token field (auto-copied on success), surfaces
   the exact failure reason instead of failing silently, supports
   keyboard-interactive (PAM) SSH login, and connects to the device's tailnet
-  IP. The Log card now renders the buffered log when opened (daemon, forward
-  and Hermes fetch events, timestamped, no secrets) instead of staying blank
-  until the next event. The password is used for that one fetch and never stored;
+  IP. The Log card renders the buffered log when opened (daemon, forward
+  and Hermes fetch events, timestamped, no secrets).
+- **Log** (fixed in v0.12): visible by default with Hide/Copy/Clear, renders
+  the last 150 lines (rendering the whole buffer in one TextView could draw
+  blank), persists to an app-private file across process death/updates, and
+  records every forward connection (accept, connect time, close with
+  duration and bytes up/down) plus daemon and app events. The password is used for that one fetch and never stored;
   the SSH host key fingerprint is shown for confirmation on first use and
   remembered (a changed key warns again). Optionally creates the token on
   the server if missing, and warns if `hermes serve` is not listening on

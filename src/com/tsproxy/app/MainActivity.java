@@ -105,6 +105,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
 
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        LogBus.init(new java.io.File(getFilesDir(), "tsproxy.log"));
         if (Build.VERSION.SDK_INT >= 33)
             requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
         dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
@@ -479,21 +480,44 @@ public class MainActivity extends Activity implements LogBus.Listener {
         }});
 
         LinearLayout c4 = cardBox(root, "Log");
-        Button toggleLog = btn("Show / hide log", false); c4.addView(toggleLog);
+        // NOTE: btn() uses width=0+weight for horizontal rows; in this
+        // vertical card that made the toggle 0dp wide (invisible). Give
+        // the log buttons explicit full/row widths.
+        LinearLayout logBtnRow = new LinearLayout(this);
+        final Button toggleLog = btn("Hide log", false);
+        Button copyLog = btn("Copy log", false);
+        Button clearLog = btn("Clear", false);
+        logBtnRow.addView(toggleLog); logBtnRow.addView(copyLog); logBtnRow.addView(clearLog);
+        c4.addView(logBtnRow);
         logView = new TextView(this); logView.setTextSize(11);
-        logView.setTypeface(Typeface.MONOSPACE); logView.setTextColor(muted);
+        logView.setTypeface(Typeface.MONOSPACE); logView.setTextColor(text);
         logView.setTextIsSelectable(true);
+        logView.setLayoutParams(new ScrollView.LayoutParams(-1, -2));
         logScroll = new ScrollView(this); logScroll.addView(logView);
-        logScroll.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(260)));
-        logScroll.setVisibility(View.GONE);
+        logScroll.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(300)));
+        logScroll.setBackground(rounded(dark ? 0xFF0B1220 : 0xFFF8FAFC, 12));
+        logScroll.setPadding(dp(8), dp(8), dp(8), dp(8));
         c4.addView(logScroll);
         toggleLog.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 boolean show = logScroll.getVisibility() != View.VISIBLE;
                 logScroll.setVisibility(show ? View.VISIBLE : View.GONE);
+                toggleLog.setText(show ? "Hide log" : "Show log");
                 if (show) refreshLogView();
             }
         });
+        copyLog.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText("tsproxy-log", LogBus.snapshot()));
+                Toast.makeText(MainActivity.this, "Log copied (" + LogBus.lineCount()
+                        + " lines)", Toast.LENGTH_SHORT).show();
+            }
+        });
+        clearLog.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) { LogBus.clear(); refreshLogView(); }
+        });
+        refreshLogView();
 
         setContentView(scroll);
         refreshForwards();
@@ -805,10 +829,13 @@ public class MainActivity extends Activity implements LogBus.Listener {
 
     private void refreshLogView() {
         if (logView == null || logScroll == null) return;
-        String all = LogBus.snapshot();
-        logView.setText(all.isEmpty()
+        // Render only the tail: a single TextView holding the whole
+        // buffer inside a ScrollView can exceed the max texture height
+        // and draw completely blank (the v0.11 empty-log bug).
+        String tail = LogBus.snapshotTail(150);
+        logView.setText(tail.trim().isEmpty()
                 ? "(no log lines yet - start TS Proxy, create a forward, or fetch a Hermes token)"
-                : all);
+                : tail);
         logScroll.post(new Runnable() { public void run() {
             logScroll.fullScroll(View.FOCUS_DOWN); } });
     }

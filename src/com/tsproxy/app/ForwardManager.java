@@ -97,6 +97,8 @@ public class ForwardManager {
             LogBus.log("[fwd] 127.0.0.1:" + f.localPort + " -> " + f.host + ":" + f.remotePort + " listening");
             while (f.alive) {
                 final Socket client = f.server.accept();
+                LogBus.log("[fwd] " + f.localPort + " connection from "
+                        + client.getRemoteSocketAddress());
                 new Thread(new Runnable() { public void run() { handle(f, client); } }).start();
             }
         } catch (Exception e) {
@@ -113,19 +115,28 @@ public class ForwardManager {
         }
         CLIENTS.add(client);
         Socket upstream = null;
+        long started = System.currentTimeMillis();
+        final long[] upBytes = {0};
+        long downBytes = 0;
         try {
             client.setTcpNoDelay(true);
             upstream = socksConnect(f.host, f.remotePort);
+            upstream.setTcpNoDelay(true);
             CLIENTS.add(upstream);
+            LogBus.log("[fwd] " + f.localPort + " -> " + f.host + ":" + f.remotePort
+                    + " connected in " + (System.currentTimeMillis() - started) + "ms");
             final Socket up = upstream;
             Thread t = new Thread(new Runnable() {
-                public void run() { pump(client, up); } });
+                public void run() { upBytes[0] = pump(client, up); } });
             t.start();
-            pump(up, client);
+            downBytes = pump(up, client);
             t.join(5000);
         } catch (Exception e) {
             LogBus.log("[fwd] " + f.localPort + "->" + f.host + ":" + f.remotePort + " failed: " + e.getMessage());
         } finally {
+            LogBus.log("[fwd] " + f.localPort + " -> " + f.host + ":" + f.remotePort
+                    + " closed after " + ((System.currentTimeMillis() - started) / 1000)
+                    + "s, up=" + upBytes[0] + "B down=" + downBytes + "B");
             CLIENTS.remove(client);
             if (upstream != null) CLIENTS.remove(upstream);
             try { client.close(); } catch (Exception ignored) {}
@@ -134,16 +145,20 @@ public class ForwardManager {
         }
     }
 
-    private static void pump(Socket from, Socket to) {
+    private static long pump(Socket from, Socket to) {
+        long total = 0;
         try {
             InputStream in = from.getInputStream();
             OutputStream out = to.getOutputStream();
             byte[] buf = new byte[32768]; int n;
-            while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); out.flush(); }
+            while ((n = in.read(buf)) > 0) {
+                out.write(buf, 0, n); out.flush(); total += n;
+            }
         } catch (Exception ignored) {
         } finally {
             try { to.shutdownOutput(); } catch (Exception ignored) {}
         }
+        return total;
     }
 
     // SOCKS5 CONNECT with domain name (remote DNS / MagicDNS) via local tailscaled proxy.

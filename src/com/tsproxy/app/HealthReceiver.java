@@ -21,6 +21,7 @@ public class HealthReceiver extends BroadcastReceiver {
     }
 
     @Override public void onReceive(Context ctx, Intent intent) {
+        LogBus.init(new java.io.File(ctx.getFilesDir(), "tsproxy.log"));
         SharedPreferences p = ctx.getSharedPreferences("tsproxy", Context.MODE_PRIVATE);
         if (!p.getBoolean("autostart", false)) return;
         schedule(ctx);

@@ -33,6 +33,12 @@ public class ProxyService extends Service {
 
     @Override public IBinder onBind(Intent i) { return null; }
 
+    @Override public void onCreate() {
+        super.onCreate();
+        LogBus.init(new java.io.File(getFilesDir(), "tsproxy.log"));
+        LogBus.log("[app] service created");
+    }
+
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? "" : intent.getAction();
         if ("STOP".equals(action)) { stopAll(); return START_NOT_STICKY; }
@@ -287,7 +293,7 @@ public class ProxyService extends Service {
             if (!authUrl.isEmpty() && !authUrl.equals(LogBus.loginUrl)) {
                 LogBus.loginUrl = authUrl;
                 LogBus.loginUrlAt = System.currentTimeMillis();
-                LogBus.log("[app] login URL ready: " + authUrl);
+                LogBus.log("[app] login URL ready (open in browser to sign in)");
             }
             JSONObject self = j.optJSONObject("Self");
             if ("Running".equals(state) && self != null) {
