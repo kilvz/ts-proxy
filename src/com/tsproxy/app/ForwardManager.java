@@ -18,10 +18,14 @@ import java.util.concurrent.Semaphore;
 public class ForwardManager {
     public static class Forward {
         public int localPort; public String host; public int remotePort; public String label;
+        public boolean enabled = true;
         public volatile String state = "stopped";
         ServerSocket server; Thread thread; volatile boolean alive;
+        final Set<Socket> clients =
+            Collections.newSetFromMap(new ConcurrentHashMap<Socket, Boolean>());
         Forward(int l, String h, int r, String lab) { localPort=l; host=h; remotePort=r; label=lab; }
-        public String key() { return localPort+"|"+clean(host)+"|"+remotePort+"|"+clean(label); }
+        public String key() { return localPort+"|"+clean(host)+"|"+remotePort+"|"+clean(label)
+                +"|"+(enabled ? "1" : "0"); }
         static String clean(String s) { return s == null ? "" : s.replaceAll("[|\\r\\n]", " ").trim(); }
     }
 
@@ -37,8 +41,11 @@ public class ForwardManager {
         if (raw != null) for (String line : raw.split("\n")) {
             String[] a = line.split("\\|", -1);
             if (a.length >= 3) {
-                try { out.add(new Forward(Integer.parseInt(a[0].trim()), a[1].trim(),
-                        Integer.parseInt(a[2].trim()), a.length > 3 ? a[3].trim() : "")); }
+                try { Forward f = new Forward(Integer.parseInt(a[0].trim()), a[1].trim(),
+                        Integer.parseInt(a[2].trim()), a.length > 3 ? a[3].trim() : "");
+                      // 5th field (v0.14): enabled flag; absent in old data = enabled
+                      f.enabled = a.length <= 4 || !"0".equals(a[4].trim());
+                      out.add(f); }
                 catch (Exception ignored) {}
             }
         }
@@ -54,14 +61,61 @@ public class ForwardManager {
 
     public static synchronized void startAll(Context ctx) {
         stopAll();
-        for (final Forward f : load(ctx)) {
-            ACTIVE.add(f);
-            f.alive = true;
-            f.thread = new Thread(new Runnable() { public void run() { serve(f); } },
-                    "fwd-" + f.localPort);
-            f.thread.start();
-        }
+        for (Forward f : load(ctx)) if (f.enabled) startLocked(f);
         LogBus.log("[fwd] " + ACTIVE.size() + " forward(s) starting");
+    }
+
+    private static void startLocked(final Forward f) {
+        ACTIVE.add(f);
+        f.alive = true;
+        f.state = "starting";
+        f.thread = new Thread(new Runnable() { public void run() { serve(f); } },
+                "fwd-" + f.localPort);
+        f.thread.start();
+    }
+
+    /** Start one persisted forward without disturbing the others. */
+    public static synchronized boolean startOne(Context ctx, int localPort) {
+        for (Forward f : ACTIVE)
+            if (f.localPort == localPort && "listening".equals(f.state)) return true;
+        stopOne(localPort);
+        for (Forward f : load(ctx)) if (f.localPort == localPort) {
+            if (!f.enabled) { f.enabled = true; save(ctx, replace(load(ctx), f)); }
+            startLocked(f);
+            LogBus.log("[fwd] started " + localPort);
+            return true;
+        }
+        return false;
+    }
+
+    private static List<Forward> replace(List<Forward> list, Forward nf) {
+        for (int i = 0; i < list.size(); i++)
+            if (list.get(i).localPort == nf.localPort) list.set(i, nf);
+        return list;
+    }
+
+    /** Persist the enabled flag for one forward. */
+    public static synchronized void setEnabled(Context ctx, int localPort, boolean on) {
+        List<Forward> list = load(ctx);
+        for (Forward f : list) if (f.localPort == localPort) f.enabled = on;
+        save(ctx, list);
+    }
+
+    /** Stop one forward's listener and its live connections only. */
+    public static synchronized void stopOne(int localPort) {
+        for (int i = ACTIVE.size() - 1; i >= 0; i--) {
+            Forward f = ACTIVE.get(i);
+            if (f.localPort != localPort) continue;
+            f.alive = false; f.state = "stopped";
+            try { if (f.server != null) f.server.close(); } catch (Exception ignored) {}
+            for (Socket s : f.clients) {
+                try { s.close(); } catch (Exception ignored) {}
+                CLIENTS.remove(s);
+            }
+            f.clients.clear();
+            ACTIVE.remove(i);
+            LogBus.log("[fwd] stopped " + localPort);
+        }
     }
 
     public static synchronized void stopAll() {
@@ -113,7 +167,7 @@ public class ForwardManager {
             try { client.close(); } catch (Exception ignored) {}
             return;
         }
-        CLIENTS.add(client);
+        CLIENTS.add(client); f.clients.add(client);
         Socket upstream = null;
         long started = System.currentTimeMillis();
         final long[] upBytes = {0};
@@ -122,7 +176,7 @@ public class ForwardManager {
             client.setTcpNoDelay(true);
             upstream = socksConnect(f.host, f.remotePort);
             upstream.setTcpNoDelay(true);
-            CLIENTS.add(upstream);
+            CLIENTS.add(upstream); f.clients.add(upstream);
             LogBus.log("[fwd] " + f.localPort + " -> " + f.host + ":" + f.remotePort
                     + " connected in " + (System.currentTimeMillis() - started) + "ms");
             final Socket up = upstream;
@@ -137,8 +191,8 @@ public class ForwardManager {
             LogBus.log("[fwd] " + f.localPort + " -> " + f.host + ":" + f.remotePort
                     + " closed after " + ((System.currentTimeMillis() - started) / 1000)
                     + "s, up=" + upBytes[0] + "B down=" + downBytes + "B");
-            CLIENTS.remove(client);
-            if (upstream != null) CLIENTS.remove(upstream);
+            CLIENTS.remove(client); f.clients.remove(client);
+            if (upstream != null) { CLIENTS.remove(upstream); f.clients.remove(upstream); }
             try { client.close(); } catch (Exception ignored) {}
             try { if (upstream != null) upstream.close(); } catch (Exception ignored) {}
             CONN_LIMIT.release();

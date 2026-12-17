@@ -33,7 +33,10 @@ import java.util.List;
 
 public class MainActivity extends Activity implements LogBus.Listener {
     private TextView statusView, logView, forwardsView, accountView;
-    private LinearLayout devicesBox, forwardsBox;
+    private LinearLayout devicesBox, devicesBox2, forwardsBox;
+    private LinearLayout[] tabPages;
+    private Button[] tabBtns;
+    private int currentTab = 0;
     private TextView selectedView, resultView;
     private String selectedHost = "";
     private String selectedIp = "";
@@ -52,6 +55,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
     private final Runnable batteryPoll = new Runnable() {
         public void run() {
             refreshBatteryStatus();
+            if (currentTab == 1) refreshForwards();
             uiHandler.postDelayed(this, 2000);
         }
     };
@@ -128,7 +132,28 @@ public class MainActivity extends Activity implements LogBus.Listener {
         statusView = label("Status: " + LogBus.status, 15, true, accent);
         root.addView(statusView);
 
-        LinearLayout c1 = cardBox(root, "Connection");
+        // v0.14 tabs: Proxy / Forwards / Hermes / More - one job per tab
+        // instead of one long scroll. Pages live in the same ScrollView;
+        // only the selected page is visible.
+        String[] tabNames = {"Proxy", "Forwards", "Hermes", "More"};
+        tabBtns = new Button[tabNames.length];
+        tabPages = new LinearLayout[tabNames.length];
+        LinearLayout tabBar = new LinearLayout(this);
+        for (int i = 0; i < tabNames.length; i++) {
+            final int idx = i;
+            tabBtns[i] = btn(tabNames[i], false);
+            tabBtns[i].setOnClickListener(new View.OnClickListener() {
+                public void onClick(View v) { showTab(idx); }});
+            tabBar.addView(tabBtns[i]);
+            tabPages[i] = new LinearLayout(this);
+            tabPages[i].setOrientation(LinearLayout.VERTICAL);
+        }
+        root.addView(tabBar);
+        for (LinearLayout page : tabPages) root.addView(page);
+        LinearLayout pageProxy = tabPages[0], pageFwd = tabPages[1];
+        LinearLayout pageHermes = tabPages[2], pageMore = tabPages[3];
+
+        LinearLayout c1 = cardBox(pageProxy, "Connection");
         accountView = label(LogBus.accountInfo, 14, true, accent);
         c1.addView(accountView);
         LinearLayout loginRow = new LinearLayout(this);
@@ -150,7 +175,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
         row.addView(start); row.addView(stop); row.addView(copy); c1.addView(row);
         c1.addView(label("Proxy: socks5h://127.0.0.1:1055  |  http://127.0.0.1:1055", 13, false, muted));
 
-        LinearLayout cDev = cardBox(root, "Your Tailscale devices");
+        LinearLayout cDev = cardBox(pageFwd, "Your Tailscale devices");
         cDev.addView(label("Tap a device, enter its port (22 = SSH, 21 = FTP, 80/443 = web), and TS Proxy gives you a localhost port to connect to.", 13, false, muted));
         devicesBox = new LinearLayout(this); devicesBox.setOrientation(LinearLayout.VERTICAL);
         cDev.addView(devicesBox);
@@ -207,16 +232,20 @@ public class MainActivity extends Activity implements LogBus.Listener {
         }});
 
 
-        final LinearLayout cHermes = cardBox(root, "Hermes setup helper");
+        final LinearLayout cHermes = cardBox(pageHermes, "Hermes setup helper");
         cHermes.addView(label("What is this for? The Hermes session token is stored in a file "
                 + "on your server (~/.hermes/.env). To read it for you, TS Proxy must log in "
                 + "to that server once over SSH - that is what the SSH username/password below "
                 + "are for: the same login you use in an SSH app to reach the server (not a "
                 + "Hermes password). It is used for this one fetch only and is never stored.",
                 13, false, muted));
-        cHermes.addView(label("How: 1) Tap your Hermes device in the list above. "
+        cHermes.addView(label("How: 1) Tap your Hermes device in the list below. "
                 + "2) Enter its SSH username/password. 3) Tap Fetch - the token appears in "
                 + "the token field below, ready to copy into the Hermes app.", 13, false, muted));
+        cHermes.addView(label("1) Tap the device running Hermes:", 13, true, text));
+        devicesBox2 = new LinearLayout(this);
+        devicesBox2.setOrientation(LinearLayout.VERTICAL);
+        cHermes.addView(devicesBox2);
         hermesDeviceView = label("Selected device: none yet - tap it in the list above.",
                 14, true, accent);
         cHermes.addView(hermesDeviceView);
@@ -273,9 +302,9 @@ public class MainActivity extends Activity implements LogBus.Listener {
             if (host.isEmpty()) {
                 hermesStatus.setTextColor(0xFFDC2626);
                 hermesStatus.setText("No device selected: tap your Hermes device in the "
-                        + "'Your Tailscale devices' list above, then tap Fetch again.");
+                        + "list on this Hermes tab, then tap Fetch again.");
                 scrollToHermes(cHermes);
-                Toast.makeText(MainActivity.this, "Tap your Hermes device in the list above first", Toast.LENGTH_LONG).show();
+                Toast.makeText(MainActivity.this, "Tap your Hermes device in the list first", Toast.LENGTH_LONG).show();
                 return;
             }
             final String user = hermesUser.getText().toString().trim();
@@ -309,8 +338,14 @@ public class MainActivity extends Activity implements LogBus.Listener {
             // (prefer 20000 so the Hermes app settings stay stable).
             int localSsh = -1;
             for (ForwardManager.Forward f : ForwardManager.load(MainActivity.this))
-                if ((f.host.equals(host) || f.host.equals(sshHost)) && f.remotePort == 22)
+                if ((f.host.equals(host) || f.host.equals(sshHost)) && f.remotePort == 22) {
                     localSsh = f.localPort;
+                    if (!f.enabled) { // re-enable a stopped Hermes SSH forward
+                        ForwardManager.setEnabled(MainActivity.this, f.localPort, true);
+                        if (LogBus.running) ForwardManager.startOne(MainActivity.this, f.localPort);
+                        refreshForwards();
+                    }
+                }
             if (localSsh < 0) {
                 localSsh = isLocalPortFree(20000) ? 20000 : freeLocalPort();
                 if (localSsh < 0) {
@@ -432,14 +467,14 @@ public class MainActivity extends Activity implements LogBus.Listener {
                     });
         }});
 
-        LinearLayout c2 = cardBox(root, "Port forwards (for SSH / FTP / any app)");
+        LinearLayout c2 = cardBox(pageFwd, "Port forwards (for SSH / FTP / any app)");
         c2.addView(label("Other apps connect to 127.0.0.1:localPort on this phone; TS Proxy forwards through your tailnet. Example: SSH app -> 127.0.0.1:2222 reaches my-server:22.", 13, false, muted));
         forwardsView = label("", 14, false, text); c2.addView(forwardsView);
         forwardsBox = new LinearLayout(this); forwardsBox.setOrientation(LinearLayout.VERTICAL);
         c2.addView(forwardsBox);
         c2.addView(label("FTP passive mode needs its data-port range forwarded too - SFTP over the SSH forward is easier. Details in the README.", 12, false, muted));
 
-        LinearLayout c3 = cardBox(root, "Always running");
+        LinearLayout c3 = cardBox(pageMore, "Always running");
         batteryView = label("", 14, true, text);
         c3.addView(batteryView);
         batteryHint = label("", 12, false, muted);
@@ -453,7 +488,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
                 + "(wording varies by phone). 3) Lock TS Proxy in Recents.", 12, false, muted));
         refreshBatteryStatus();
 
-        LinearLayout cUp = cardBox(root, "Updates");
+        LinearLayout cUp = cardBox(pageMore, "Updates");
         final TextView updateView = label("Version " + Updater.currentVersion(this)
                 + " - updates are published on GitHub Releases.", 13, false, muted);
         cUp.addView(updateView);
@@ -480,7 +515,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
                 Updater.downloadAndInstall(MainActivity.this, pendingApk[0], pendingTag[0]);
         }});
 
-        LinearLayout c4 = cardBox(root, "Log");
+        LinearLayout c4 = cardBox(pageMore, "Log");
         // NOTE: btn() uses width=0+weight for horizontal rows; in this
         // vertical card that made the toggle 0dp wide (invisible). Give
         // the log buttons explicit full/row widths.
@@ -525,6 +560,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
         refreshLogView();
 
         setContentView(scroll);
+        showTab(prefs.getInt("tab", 0));
         refreshForwards();
 
         start.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
@@ -599,6 +635,22 @@ public class MainActivity extends Activity implements LogBus.Listener {
         }});
     }
 
+    private void showTab(int idx) {
+        if (tabPages == null || idx < 0 || idx >= tabPages.length) idx = 0;
+        currentTab = idx;
+        for (int i = 0; i < tabPages.length; i++) {
+            tabPages[i].setVisibility(i == idx ? View.VISIBLE : View.GONE);
+            tabBtns[i].setBackground(rounded(i == idx ? accent
+                    : (dark ? 0xFF37474F : 0xFFCFD8DC), 14));
+            tabBtns[i].setTextColor(i == idx ? Color.WHITE : text);
+        }
+        getSharedPreferences("tsproxy", MODE_PRIVATE).edit().putInt("tab", idx).apply();
+        if (scroll != null) scroll.post(new Runnable() { public void run() {
+            scroll.scrollTo(0, 0); }});
+        if (idx == 1) refreshForwards();
+        if (idx == 3) { refreshBatteryStatus(); refreshLogView(); }
+    }
+
     private boolean isLocalPortFree(int port) {
         for (ForwardManager.Forward f : ForwardManager.load(this))
             if (f.localPort == port) return false;
@@ -658,31 +710,35 @@ public class MainActivity extends Activity implements LogBus.Listener {
             sig.append(d.host).append(d.online).append(d.ip).append(';');
         if (sig.toString().equals(lastDeviceSig)) return;
         lastDeviceSig = sig.toString();
-        devicesBox.removeAllViews();
-        if (!LogBus.enrolled) {
-            devicesBox.addView(label("Log in to see your devices.", 13, false, muted));
-            return;
-        }
-        if (LogBus.devices.isEmpty()) {
-            devicesBox.addView(label("No devices found yet - waiting for tailnet...", 13, false, muted));
-            return;
-        }
-        for (final LogBus.Device d : LogBus.devices) {
-            String title = (d.online ? "[online]  " : "[offline] ") + d.host
-                    + (d.os.isEmpty() ? "" : "  (" + d.os + ")");
-            String sub = (d.dns.isEmpty() ? "" : d.dns + "  ") + d.ip;
-            Button b = btn(title + (sub.isEmpty() ? "" : "\n" + sub), false);
-            b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-            b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
-                selectedHost = d.dns.isEmpty() ? d.host : d.dns;
-                selectedIp = d.ip == null ? "" : d.ip.trim();
-                selectedView.setText("Selected: " + d.host + "  (" + selectedHost + ")");
-                if (hermesDeviceView != null)
-                    hermesDeviceView.setText("Selected device: " + d.host
-                            + (selectedIp.isEmpty() ? "" : "  (" + selectedIp + ")"));
-            }});
-            LinearLayout r = new LinearLayout(this); r.addView(b);
-            devicesBox.addView(r);
+        LinearLayout[] boxes = {devicesBox, devicesBox2};
+        for (LinearLayout box : boxes) {
+            if (box == null) continue;
+            box.removeAllViews();
+            if (!LogBus.enrolled) {
+                box.addView(label("Log in to see your devices.", 13, false, muted));
+                continue;
+            }
+            if (LogBus.devices.isEmpty()) {
+                box.addView(label("No devices found yet - waiting for tailnet...", 13, false, muted));
+                continue;
+            }
+            for (final LogBus.Device d : LogBus.devices) {
+                String title = (d.online ? "[online]  " : "[offline] ") + d.host
+                        + (d.os.isEmpty() ? "" : "  (" + d.os + ")");
+                String sub = (d.dns.isEmpty() ? "" : d.dns + "  ") + d.ip;
+                Button b = btn(title + (sub.isEmpty() ? "" : "\n" + sub), false);
+                b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+                b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                    selectedHost = d.dns.isEmpty() ? d.host : d.dns;
+                    selectedIp = d.ip == null ? "" : d.ip.trim();
+                    selectedView.setText("Selected: " + d.host + "  (" + selectedHost + ")");
+                    if (hermesDeviceView != null)
+                        hermesDeviceView.setText("Selected device: " + d.host
+                                + (selectedIp.isEmpty() ? "" : "  (" + selectedIp + ")"));
+                }});
+                LinearLayout r = new LinearLayout(this); r.addView(b);
+                box.addView(r);
+            }
         }
     }
 
@@ -736,7 +792,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
         for (final ForwardManager.Forward f : list) {
             final String addr = "127.0.0.1:" + f.localPort;
             final String url = schemeFor(f);
-            String state = ForwardManager.activeState(f.localPort);
+            String state = !f.enabled ? "off" : ForwardManager.activeState(f.localPort);
 
             // Full-width forward card: title row (address + status chip),
             // target row, copy row with Delete aligned right on the same row.
@@ -790,6 +846,51 @@ public class MainActivity extends Activity implements LogBus.Listener {
                 refreshForwards(); reloadService();
                 Toast.makeText(MainActivity.this, "Deleted " + addr, Toast.LENGTH_SHORT).show();
             }});
+            // Start/Stop toggle: a stopped forward can be started again
+            // in place - no delete + recreate. Stop persists enabled=off
+            // (survives restart); Start re-enables and, if the proxy is
+            // off, starts the service too.
+            final boolean isListening = "listening".equals(state);
+            Button toggle = new Button(this);
+            toggle.setText(isListening ? "Stop" : "Start"); toggle.setAllCaps(false);
+            toggle.setTextColor(isListening ? text : Color.WHITE); toggle.setTextSize(13);
+            toggle.setBackground(rounded(isListening
+                    ? (dark ? 0xFF37474F : 0xFFCFD8DC) : accent, 10));
+            toggle.setMinHeight(dp(36)); toggle.setMinimumHeight(dp(36));
+            toggle.setPadding(dp(14), 0, dp(14), 0);
+            LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(-2, dp(36));
+            tlp.setMargins(0, 0, dp(6), 0);
+            toggle.setLayoutParams(tlp);
+            toggle.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                if (isListening) {
+                    ForwardManager.setEnabled(MainActivity.this, f.localPort, false);
+                    ForwardManager.stopOne(f.localPort);
+                    LogBus.log("[fwd] " + addr + " stopped by user (kept, can Start again)");
+                    Toast.makeText(MainActivity.this,
+                            "Stopped " + addr + " - tap Start to run it again",
+                            Toast.LENGTH_SHORT).show();
+                    refreshForwards();
+                } else {
+                    ForwardManager.setEnabled(MainActivity.this, f.localPort, true);
+                    if (LogBus.running) {
+                        ForwardManager.startOne(MainActivity.this, f.localPort);
+                    } else {
+                        String host = getSharedPreferences("tsproxy", MODE_PRIVATE)
+                                .getString("hostname", "ts-proxy");
+                        Intent i = new Intent(MainActivity.this, ProxyService.class);
+                        i.putExtra("hostname", host);
+                        if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
+                        else startService(i);
+                    }
+                    LogBus.log("[fwd] " + addr + " start requested by user");
+                    Toast.makeText(MainActivity.this, "Starting " + addr + "...",
+                            Toast.LENGTH_SHORT).show();
+                    refreshForwards();
+                    uiHandler.postDelayed(new Runnable() { public void run() {
+                        refreshForwards(); }}, 1500);
+                }
+            }});
+            copyRow.addView(toggle);
             copyRow.addView(del);
             item.addView(copyRow);
 

@@ -58,6 +58,14 @@ second node) or any other VPN.
   the gateway port. SSH is provided by the
   [JSch](https://github.com/mwiede/jsch) library (Revised BSD, pinned and
   SHA256-verified at build time by `fetch-jsch.sh`).
+- **Tabs (v0.14)**: Proxy (connection/login/start-stop), Forwards (device
+  picker + forwards), Hermes (setup helper with its own device list), and
+  More (always-running, updates, log). The selected tab is remembered.
+- **Start/Stop per forward (v0.14)**: every forward card has a Start/Stop
+  toggle. Stop keeps the forward saved (enabled state persisted, survives
+  restart, live connections closed, other forwards untouched); Start runs
+  it again in place - and starts the proxy service too if it was off. No
+  more delete + recreate to restart a stopped forward.
 - Modern dark/light UI with adaptive icon. Default state is empty — no
   preloaded hosts, forwards, or keys.
 - v0.9: forward items redesigned as full-width cards (address, status
