@@ -15,6 +15,11 @@ second node) or any other VPN.
   - SOCKS5: `socks5h://127.0.0.1:1055` (use socks5**h** so MagicDNS names
     resolve inside the tailnet)
   - HTTP CONNECT: `http://127.0.0.1:1055`
+- **Device picker**: your tailnet devices are listed automatically (online
+  first, with OS, MagicDNS name, and IP). Tap a device, enter its port
+  (22 = SSH, 21 = FTP, ...), and the app creates a forward on a free local
+  port and shows you the `127.0.0.1:<port>` to connect to (copied to
+  clipboard).
 - **Port forwards** for apps with no proxy support: map a local port to any
   tailnet host and port, e.g. `127.0.0.1:2222 -> my-server:22`, then point
   your SSH app at `127.0.0.1:2222`. Any TCP port works (SSH, FTP, HTTP,

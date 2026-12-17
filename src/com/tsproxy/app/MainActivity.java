@@ -29,6 +29,10 @@ import java.util.List;
 
 public class MainActivity extends Activity implements LogBus.Listener {
     private TextView statusView, logView, forwardsView, accountView;
+    private LinearLayout devicesBox;
+    private TextView selectedView, resultView;
+    private String selectedHost = "";
+    private String lastDeviceSig = "";
     private Button openLoginBtn, loginBtn, logoutBtn;
     private TextView loginHelp;
     private String lastOpenedUrl = "";
@@ -128,6 +132,43 @@ public class MainActivity extends Activity implements LogBus.Listener {
         Button start = btn("Start", true), stop = btn("Stop", false), copy = btn("Copy proxy", false);
         row.addView(start); row.addView(stop); row.addView(copy); c1.addView(row);
         c1.addView(label("Proxy: socks5h://127.0.0.1:1055  |  http://127.0.0.1:1055", 13, false, muted));
+
+        LinearLayout cDev = cardBox(root, "Your Tailscale devices");
+        cDev.addView(label("Tap a device, enter its port (22 = SSH, 21 = FTP, 80/443 = web), and TS Proxy gives you a localhost port to connect to.", 13, false, muted));
+        devicesBox = new LinearLayout(this); devicesBox.setOrientation(LinearLayout.VERTICAL);
+        cDev.addView(devicesBox);
+        selectedView = label("No device selected.", 14, true, accent);
+        cDev.addView(selectedView);
+        final EditText devPort = input("Remote port on device e.g. 22", "", false, true);
+        final EditText devLabel = input("Label (optional)", "", false, false);
+        cDev.addView(devPort); cDev.addView(devLabel);
+        Button createFwd = btn("Create forward - give me a localhost port", true);
+        LinearLayout cfRow = new LinearLayout(this); cfRow.addView(createFwd); cDev.addView(cfRow);
+        resultView = label("", 18, true, accent);
+        resultView.setTextIsSelectable(true);
+        cDev.addView(resultView);
+        createFwd.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            if (selectedHost.isEmpty()) {
+                Toast.makeText(MainActivity.this, "Tap a device first", Toast.LENGTH_LONG).show(); return;
+            }
+            int rp;
+            try { rp = Integer.parseInt(devPort.getText().toString().trim()); }
+            catch (Exception e) { rp = -1; }
+            if (rp < 1 || rp > 65535) {
+                Toast.makeText(MainActivity.this, "Enter remote port 1-65535", Toast.LENGTH_LONG).show(); return;
+            }
+            int lp = freeLocalPort();
+            if (lp < 0) {
+                Toast.makeText(MainActivity.this, "No free local port found", Toast.LENGTH_LONG).show(); return;
+            }
+            String lab = devLabel.getText().toString().trim();
+            addForward(lp, selectedHost, rp, lab);
+            String addr = "127.0.0.1:" + lp;
+            resultView.setText("Connect to:  " + addr + "\n(" + selectedHost + ":" + rp + ")");
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("forward", addr));
+            Toast.makeText(MainActivity.this, addr + " copied", Toast.LENGTH_LONG).show();
+        }});
 
         LinearLayout c2 = cardBox(root, "Port forwards (for SSH / FTP / any app)");
         c2.addView(label("Other apps connect to 127.0.0.1:localPort on this phone; TS Proxy forwards through your tailnet. Example: SSH app -> 127.0.0.1:2222 reaches my-server:22.", 13, false, muted));
@@ -285,6 +326,57 @@ public class MainActivity extends Activity implements LogBus.Listener {
         }});
     }
 
+    private int freeLocalPort() {
+        java.util.Set<Integer> used = new java.util.HashSet<Integer>();
+        for (ForwardManager.Forward f : ForwardManager.load(this)) used.add(f.localPort);
+        for (int port = 20000; port < 21000; port++) {
+            if (used.contains(port)) continue;
+            java.net.ServerSocket ss = null;
+            try {
+                ss = new java.net.ServerSocket(port, 1,
+                        java.net.InetAddress.getByName("127.0.0.1"));
+                return port;
+            } catch (Exception e) {
+                // in use, try next
+            } finally {
+                if (ss != null) try { ss.close(); } catch (Exception e) { }
+            }
+        }
+        return -1;
+    }
+
+    private void refreshDevices() {
+        if (devicesBox == null) return;
+        StringBuilder sig = new StringBuilder();
+        for (LogBus.Device d : LogBus.devices)
+            sig.append(d.host).append(d.online).append(d.ip).append(';');
+        if (sig.toString().equals(lastDeviceSig)) return;
+        lastDeviceSig = sig.toString();
+        devicesBox.removeAllViews();
+        if (!LogBus.enrolled) {
+            devicesBox.addView(label("Log in to see your devices.", 13, false, muted));
+            return;
+        }
+        if (LogBus.devices.isEmpty()) {
+            devicesBox.addView(label("No devices found yet - waiting for tailnet...", 13, false, muted));
+            return;
+        }
+        for (final LogBus.Device d : LogBus.devices) {
+            String title = (d.online ? "[online]  " : "[offline] ") + d.host
+                    + (d.os.isEmpty() ? "" : "  (" + d.os + ")");
+            String sub = (d.dns.isEmpty() ? "" : d.dns + "  ") + d.ip;
+            Button b = btn(title + (sub.isEmpty() ? "" : "\n" + sub), false);
+            b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+            b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                selectedHost = d.dns.isEmpty() ? d.host : d.dns;
+                selectedView.setText("Selected: " + d.host + "  (" + selectedHost + ")");
+                remoteHostField.setText(selectedHost);
+            }});
+            LinearLayout r = new LinearLayout(this); r.addView(b);
+            devicesBox.addView(r);
+        }
+    }
+
     private void updateAuthUi() {
         boolean in = LogBus.enrolled;
         int loginVis = in ? View.GONE : View.VISIBLE;
@@ -339,7 +431,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
         forwardsView.setText(sb.toString().trim());
     }
 
-    @Override protected void onResume() { super.onResume(); LogBus.add(this); refreshForwards(); updateAuthUi(); }
+    @Override protected void onResume() { super.onResume(); LogBus.add(this); refreshForwards(); updateAuthUi(); lastDeviceSig=""; refreshDevices(); }
     @Override protected void onPause() { LogBus.remove(this); super.onPause(); }
 
     public void onLog(final String all) {
@@ -347,7 +439,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
             if (logView == null) return;
             logView.setText(all);
             statusView.setText((LogBus.running ? "[ON] " : "[OFF] ") + LogBus.status);
-            updateAuthUi();
+            updateAuthUi(); refreshDevices();
             if (accountView != null) {
                 String extra = "";
                 if (!LogBus.enrolled && !LogBus.loginUrl.isEmpty()) {

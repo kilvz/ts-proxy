@@ -249,12 +249,12 @@ public class ProxyService extends Service {
         if (polling) return;
         polling = true;
         new Thread(new Runnable() { public void run() {
-            long deadline = System.currentTimeMillis() + 15 * 60 * 1000L;
+            long deadline = System.currentTimeMillis() + 24 * 60 * 60 * 1000L;
             while (!stopRequested && System.currentTimeMillis() < deadline) {
                 try {
                     refreshAccount(cliBin, sock, files);
-                    if (LogBus.enrolled) break;
-                    Thread.sleep(3000);
+                    // keep refreshing the device list while running
+                    Thread.sleep(LogBus.enrolled ? 15000 : 3000);
                 } catch (Exception e) { break; }
             }
             polling = false;
@@ -302,6 +302,32 @@ public class ProxyService extends Service {
                     LogBus.accountInfo = info;
                     LogBus.log("[app] account: " + info);
                 }
+                // Device list for the picker
+                java.util.List<LogBus.Device> devs =
+                    new java.util.ArrayList<LogBus.Device>();
+                JSONObject peers = j.optJSONObject("Peer");
+                if (peers != null) {
+                    java.util.Iterator<String> keys = peers.keys();
+                    while (keys.hasNext()) {
+                        JSONObject peer = peers.optJSONObject(keys.next());
+                        if (peer == null) continue;
+                        LogBus.Device d = new LogBus.Device();
+                        d.host = peer.optString("HostName", "");
+                        d.dns = peer.optString("DNSName", "").replaceAll("\\.$", "");
+                        d.os = peer.optString("OS", "");
+                        d.online = peer.optBoolean("Online", false);
+                        JSONArray pips = peer.optJSONArray("TailscaleIPs");
+                        if (pips != null && pips.length() > 0) d.ip = pips.optString(0);
+                        if (!d.host.isEmpty() || !d.dns.isEmpty()) devs.add(d);
+                    }
+                }
+                java.util.Collections.sort(devs, new java.util.Comparator<LogBus.Device>() {
+                    public int compare(LogBus.Device a, LogBus.Device b) {
+                        if (a.online != b.online) return a.online ? -1 : 1;
+                        return a.host.compareToIgnoreCase(b.host);
+                    }
+                });
+                LogBus.devices = devs;
             } else if ("NeedsLogin".equals(state) || "NeedsMachineAuth".equals(state)) {
                 LogBus.enrolled = false;
                 LogBus.accountInfo = "NeedsMachineAuth".equals(state)
