@@ -47,8 +47,8 @@ second node) or any other VPN.
   keyboard-interactive (PAM) SSH login, and connects to the device's tailnet
   IP. The Log card renders the buffered log when opened (daemon, forward
   and Hermes fetch events, timestamped, no secrets).
-- **Log** (fixed in v0.12): visible by default with Hide/Copy/Clear, renders
-  the last 150 lines (rendering the whole buffer in one TextView could draw
+- **Log** (fixed in v0.12, crash-on-open fixed in v0.13): visible by default with Hide/Copy/Clear, renders
+  the last 60 lines (rendering the whole buffer in one TextView could draw
   blank), persists to an app-private file across process death/updates, and
   records every forward connection (accept, connect time, close with
   duration and bytes up/down) plus daemon and app events. The password is used for that one fetch and never stored;

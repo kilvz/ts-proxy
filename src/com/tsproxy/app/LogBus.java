@@ -64,7 +64,7 @@ public class LogBus {
                     BUF.append(cur);
                     trimLocked();
                 }
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
         }
     }
 
@@ -88,7 +88,7 @@ public class LogBus {
                 out.write(appendedLine.getBytes("UTF-8"));
                 out.close();
             }
-        } catch (Exception ignored) {}
+        } catch (Throwable ignored) {}
     }
 
     public static void add(Listener l) {
@@ -97,7 +97,7 @@ public class LogBus {
             if (!LISTENERS.contains(l)) LISTENERS.add(l);
             all = BUF.toString();
         }
-        l.onLog(all);
+        try { l.onLog(all); } catch (Throwable ignored) {}
     }
     public static synchronized void remove(Listener l) { LISTENERS.remove(l); }
 
@@ -109,6 +109,9 @@ public class LogBus {
     public static String snapshotTail(int maxLines) {
         synchronized (LogBus.class) {
             String all = BUF.toString();
+            // Hard char cap too: a few very long daemon lines must never
+            // make the rendered text huge (v0.12 crash-on-open guard).
+            if (all.length() > 6000) all = all.substring(all.length() - 6000);
             int lines = 0, idx = all.length();
             while (idx > 0 && lines <= maxLines) {
                 idx = all.lastIndexOf('\n', idx - 1);
@@ -131,7 +134,7 @@ public class LogBus {
     public static void clear() {
         synchronized (LogBus.class) {
             BUF.setLength(0);
-            if (logFile != null) try { logFile.delete(); } catch (Exception ignored) {}
+            if (logFile != null) try { logFile.delete(); } catch (Throwable ignored) {}
         }
         log("[app] log cleared");
     }
@@ -149,6 +152,6 @@ public class LogBus {
         }
         List<Listener> copy;
         synchronized (LogBus.class) { copy = new ArrayList<Listener>(LISTENERS); }
-        for (Listener l : copy) l.onLog(all);
+        for (Listener l : copy) { try { l.onLog(all); } catch (Throwable ignored) {} }
     }
 }

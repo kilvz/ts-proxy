@@ -42,7 +42,8 @@ public class MainActivity extends Activity implements LogBus.Listener {
     private Button openLoginBtn, loginBtn, logoutBtn;
     private TextView loginHelp;
     private String lastOpenedUrl = "";
-    private ScrollView scroll, logScroll;
+    private ScrollView scroll;
+    private TextView logScroll; // fixed-height scrolling log text (no nested ScrollView)
     private EditText hostField, keyField;
     private CheckBox wakeBox;
     private TextView batteryView, batteryHint;
@@ -489,15 +490,19 @@ public class MainActivity extends Activity implements LogBus.Listener {
         Button clearLog = btn("Clear", false);
         logBtnRow.addView(toggleLog); logBtnRow.addView(copyLog); logBtnRow.addView(clearLog);
         c4.addView(logBtnRow);
+        // v0.13 crash fix: do NOT nest a ScrollView with a selectable
+        // TextView holding the persisted log tail inside the outer
+        // ScrollView - on open that measured/rendered the whole tail
+        // at full height and crashed on some devices. One fixed-height
+        // TextView that scrolls internally, bounded text (see LogBus).
         logView = new TextView(this); logView.setTextSize(11);
         logView.setTypeface(Typeface.MONOSPACE); logView.setTextColor(text);
-        logView.setTextIsSelectable(true);
-        logView.setLayoutParams(new ScrollView.LayoutParams(-1, -2));
-        logScroll = new ScrollView(this); logScroll.addView(logView);
-        logScroll.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(300)));
-        logScroll.setBackground(rounded(dark ? 0xFF0B1220 : 0xFFF8FAFC, 12));
-        logScroll.setPadding(dp(8), dp(8), dp(8), dp(8));
-        c4.addView(logScroll);
+        logView.setMovementMethod(new android.text.method.ScrollingMovementMethod());
+        logView.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(300)));
+        logView.setBackground(rounded(dark ? 0xFF0B1220 : 0xFFF8FAFC, 12));
+        logView.setPadding(dp(8), dp(8), dp(8), dp(8));
+        logScroll = logView;
+        c4.addView(logView);
         toggleLog.setOnClickListener(new View.OnClickListener() {
             public void onClick(View v) {
                 boolean show = logScroll.getVisibility() != View.VISIBLE;
@@ -828,16 +833,21 @@ public class MainActivity extends Activity implements LogBus.Listener {
     }
 
     private void refreshLogView() {
+        try { refreshLogViewInner(); } catch (Throwable ignored) {}
+    }
+    private void refreshLogViewInner() {
         if (logView == null || logScroll == null) return;
         // Render only the tail: a single TextView holding the whole
         // buffer inside a ScrollView can exceed the max texture height
         // and draw completely blank (the v0.11 empty-log bug).
-        String tail = LogBus.snapshotTail(150);
+        String tail = LogBus.snapshotTail(60);
         logView.setText(tail.trim().isEmpty()
                 ? "(no log lines yet - start TS Proxy, create a forward, or fetch a Hermes token)"
                 : tail);
-        logScroll.post(new Runnable() { public void run() {
-            logScroll.fullScroll(View.FOCUS_DOWN); } });
+        logView.post(new Runnable() { public void run() {
+            try { int y = logView.getLayout() == null ? 0
+                    : logView.getLayout().getHeight() - logView.getHeight();
+                  if (y > 0) logView.scrollTo(0, y); } catch (Throwable ignored) {} } });
     }
 
     private long lastUiAt = 0;
@@ -856,7 +866,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
             return;
         }
         lastUiAt = now;
-        runOnUiThread(new Runnable() { public void run() {
+        runOnUiThread(new Runnable() { public void run() { try {
             if (logView == null) return;
             if (logScroll.getVisibility() == View.VISIBLE) refreshLogView();
             statusView.setText((LogBus.running ? "[ON] " : "[OFF] ") + LogBus.status);
@@ -875,7 +885,7 @@ public class MainActivity extends Activity implements LogBus.Listener {
                     .putString("openedLoginUrl", lastOpenedUrl).apply();
                 openUrl(LogBus.loginUrl);
             }
-            logScroll.post(new Runnable() { public void run() { logScroll.fullScroll(View.FOCUS_DOWN); } });
-        }});
+            // log auto-scroll handled in refreshLogView
+        } catch (Throwable ignored) {} }});
     }
 }
