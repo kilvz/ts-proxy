@@ -1,0 +1,11 @@
+work/
+*.apk
+*.aab
+*.idsig
+jniLibs/
+ts.tgz
+tsbin/
+*.keystore
+*.keystore.pass
+*.jks
+local.properties

@@ -1,0 +1,51 @@
+name: Build APK
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install SDK packages
+        run: sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Fetch pinned Tailscale binaries
+        run: ./fetch-tailscale.sh
+
+      - name: Build APK (signed if secrets present, else unsigned)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            mkdir -p "$HOME/.tsproxy"
+            echo "$KEYSTORE_BASE64" | base64 -d > "$HOME/.tsproxy/tsproxy-release.keystore"
+            printf '%s\n%s\n' "$KEYSTORE_PASSWORD" "$KEYSTORE_PASSWORD" \
+              > "$HOME/.tsproxy/tsproxy-release.keystore.pass"
+            chmod 600 "$HOME/.tsproxy/tsproxy-release.keystore.pass"
+            OUT="$PWD/TSProxy.apk" ./build.sh
+          else
+            echo "No signing secrets configured - building unsigned APK"
+            SIGN=0 OUT="$PWD/TSProxy.apk" ./build.sh
+          fi
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TSProxy-apk
+          path: TSProxy.apk

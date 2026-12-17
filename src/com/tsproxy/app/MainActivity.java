@@ -1,0 +1,366 @@
+package com.tsproxy.app;
+
+import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.res.Configuration;
+import android.graphics.Color;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.PowerManager;
+import android.provider.Settings;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.widget.Button;
+import android.widget.CheckBox;
+import android.widget.EditText;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.util.List;
+
+public class MainActivity extends Activity implements LogBus.Listener {
+    private TextView statusView, logView, forwardsView, accountView;
+    private Button openLoginBtn, loginBtn, logoutBtn;
+    private TextView loginHelp;
+    private String lastOpenedUrl = "";
+    private ScrollView scroll, logScroll;
+    private EditText hostField, keyField, localField, remoteHostField, remotePortField, labelField;
+    private CheckBox wakeBox;
+    private boolean dark;
+    private int bg, card, text, muted, accent;
+
+    private int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+    private GradientDrawable rounded(int color, int radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(color); g.setCornerRadius(dp(radius)); return g;
+    }
+
+    private TextView label(String s, int size, boolean bold, int color) {
+        TextView t = new TextView(this); t.setText(s); t.setTextSize(size);
+        t.setTextColor(color); if (bold) t.setTypeface(Typeface.DEFAULT_BOLD);
+        t.setPadding(0, dp(4), 0, dp(4)); return t;
+    }
+
+    private EditText input(String hint, String value, boolean password, boolean number) {
+        EditText e = new EditText(this); e.setHint(hint); e.setText(value);
+        e.setTextColor(text); e.setHintTextColor(muted); e.setTextSize(14);
+        e.setBackground(rounded(dark ? 0xFF263238 : 0xFFECEFF1, 12));
+        e.setPadding(dp(12), dp(10), dp(12), dp(10));
+        int type = InputType.TYPE_CLASS_TEXT;
+        if (password) type |= InputType.TYPE_TEXT_VARIATION_PASSWORD;
+        if (number) type = InputType.TYPE_CLASS_NUMBER;
+        e.setInputType(type);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(4), 0, dp(4)); e.setLayoutParams(lp);
+        return e;
+    }
+
+    private Button btn(String s, boolean primary) {
+        Button b = new Button(this); b.setText(s); b.setAllCaps(false);
+        b.setTextColor(primary ? Color.WHITE : text);
+        b.setBackground(rounded(primary ? accent : (dark ? 0xFF37474F : 0xFFCFD8DC), 14));
+        b.setMinHeight(dp(48));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0, -2, 1f);
+        lp.setMargins(dp(4), dp(4), dp(4), dp(4)); b.setLayoutParams(lp);
+        return b;
+    }
+
+    private LinearLayout cardBox(LinearLayout parent, String title) {
+        LinearLayout c = new LinearLayout(this); c.setOrientation(LinearLayout.VERTICAL);
+        c.setBackground(rounded(card, 18)); c.setPadding(dp(16), dp(12), dp(16), dp(12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
+        lp.setMargins(0, dp(8), 0, dp(8)); c.setLayoutParams(lp);
+        c.addView(label(title, 16, true, text));
+        parent.addView(c); return c;
+    }
+
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        if (Build.VERSION.SDK_INT >= 33)
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 1);
+        dark = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                == Configuration.UI_MODE_NIGHT_YES;
+        bg = dark ? 0xFF0F172A : 0xFFF1F5F9;
+        card = dark ? 0xFF1E293B : Color.WHITE;
+        text = dark ? 0xFFF8FAFC : 0xFF0F172A;
+        muted = dark ? 0xFF94A3B8 : 0xFF64748B;
+        accent = 0xFF0D9488;
+        SharedPreferences prefs = getSharedPreferences("tsproxy", MODE_PRIVATE);
+
+        scroll = new ScrollView(this); scroll.setBackgroundColor(bg);
+        LinearLayout root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL);
+        root.setPadding(dp(16), dp(16), dp(16), dp(24));
+        scroll.addView(root);
+
+        TextView title = label("TS Proxy", 28, true, text); root.addView(title);
+        root.addView(label("Tailscale without VPN - local proxy + port forwards", 14, false, muted));
+        statusView = label("Status: " + LogBus.status, 15, true, accent);
+        root.addView(statusView);
+
+        LinearLayout c1 = cardBox(root, "Connection");
+        accountView = label(LogBus.accountInfo, 14, true, accent);
+        c1.addView(accountView);
+        LinearLayout loginRow = new LinearLayout(this);
+        loginBtn = btn("Login with browser", true);
+        openLoginBtn = btn("Open login page", false);
+        logoutBtn = btn("Logout", false);
+        loginRow.addView(loginBtn); loginRow.addView(openLoginBtn); loginRow.addView(logoutBtn);
+        c1.addView(loginRow);
+        loginHelp = label("Login opens Tailscale sign-in in your browser - choose Google or your account, approve this device, then return here. Login links expire; if it fails, tap Login again for a fresh link.", 12, false, muted);
+        c1.addView(loginHelp);
+        hostField = input("Hostname", prefs.getString("hostname", "ts-proxy"), false, false);
+        keyField = input("Auth key tskey-auth-... (alternative to web login)", "", true, false);
+        c1.addView(hostField); c1.addView(keyField);
+        wakeBox = new CheckBox(this); wakeBox.setText("Partial wake lock (keep CPU awake)");
+        wakeBox.setTextColor(text); wakeBox.setChecked(prefs.getBoolean("wakelock", true));
+        c1.addView(wakeBox);
+        LinearLayout row = new LinearLayout(this);
+        Button start = btn("Start", true), stop = btn("Stop", false), copy = btn("Copy proxy", false);
+        row.addView(start); row.addView(stop); row.addView(copy); c1.addView(row);
+        c1.addView(label("Proxy: socks5h://127.0.0.1:1055  |  http://127.0.0.1:1055", 13, false, muted));
+
+        LinearLayout c2 = cardBox(root, "Port forwards (for SSH / FTP / any app)");
+        c2.addView(label("Other apps connect to 127.0.0.1:localPort on this phone; TS Proxy forwards through your tailnet. Example: SSH app -> 127.0.0.1:2222 reaches my-server:22.", 13, false, muted));
+        forwardsView = label("", 14, false, text); c2.addView(forwardsView);
+        LinearLayout preset = new LinearLayout(this);
+        Button pSsh = btn("+ SSH example", false), pFtp = btn("+ FTP example", false);
+        preset.addView(pSsh); preset.addView(pFtp); c2.addView(preset);
+        localField = input("Local port e.g. 2222", "", false, true);
+        remoteHostField = input("Tailnet host e.g. my-server", "", false, false);
+        remotePortField = input("Remote port e.g. 22", "", false, true);
+        labelField = input("Label (optional)", "", false, false);
+        c2.addView(localField); c2.addView(remoteHostField); c2.addView(remotePortField); c2.addView(labelField);
+        LinearLayout row2 = new LinearLayout(this);
+        Button add = btn("Add forward", true), del = btn("Delete by local port", false);
+        row2.addView(add); row2.addView(del); c2.addView(row2);
+        c2.addView(label("FTP note: control port forward works, but passive-mode data ports are chosen by the server and the client then connects directly - that fails. Fix: set FTP server passive IP to 127.0.0.1 and passive range e.g. 50000-50010, then add forwards 50000..50010 -> same ports. Or use SFTP/SCP over the SSH forward (recommended).", 12, false, muted));
+
+        LinearLayout c3 = cardBox(root, "Always running");
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        boolean exempt = Build.VERSION.SDK_INT < 23 || pm.isIgnoringBatteryOptimizations(getPackageName());
+        c3.addView(label("Battery optimization exempt: " + (exempt ? "YES" : "NO - tap below, Android may kill the proxy"),
+                14, true, exempt ? accent : 0xFFDC2626));
+        LinearLayout row3 = new LinearLayout(this);
+        Button batt = btn("Battery exemption", true), appset = btn("App settings", false);
+        row3.addView(batt); row3.addView(appset); c3.addView(row3);
+        c3.addView(label("Also enable autostart for TS Proxy in system settings (Tecno HiOS: Settings > Apps > TS Proxy > Autostart / Battery > Unrestricted; Redmi MIUI/HyperOS: Settings > Apps > Manage apps > TS Proxy > Autostart + Battery saver > No restrictions; lock the app in Recents). Foreground service + START_STICKY + boot receiver + 15-min health check + daemon watchdog are built in. Honest limit: Android 12+ restricts starting foreground services from background; boot/health restart can be blocked by OEM battery managers - exemption + autostart are what make it reliable.", 12, false, muted));
+
+        LinearLayout cUp = cardBox(root, "Updates");
+        final TextView updateView = label("Version " + Updater.currentVersion(this)
+                + " - updates are published on GitHub Releases.", 13, false, muted);
+        cUp.addView(updateView);
+        final String[] pendingApk = {""}; final String[] pendingTag = {""};
+        LinearLayout upRow = new LinearLayout(this);
+        Button checkBtn = btn("Check for updates", false);
+        final Button installBtn = btn("Download & install", true);
+        installBtn.setVisibility(View.GONE);
+        upRow.addView(checkBtn); upRow.addView(installBtn); cUp.addView(upRow);
+        checkBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            updateView.setText("Checking GitHub Releases...");
+            Updater.check(MainActivity.this, new Updater.Callback() {
+                public void onResult(String message, String tag, String apkUrl) {
+                    updateView.setText(message);
+                    pendingTag[0] = tag; pendingApk[0] = apkUrl;
+                    boolean show = !apkUrl.isEmpty()
+                        && Updater.isNewer(tag, Updater.currentVersion(MainActivity.this));
+                    installBtn.setVisibility(show ? View.VISIBLE : View.GONE);
+                }
+            });
+        }});
+        installBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            if (!pendingApk[0].isEmpty())
+                Updater.downloadAndInstall(MainActivity.this, pendingApk[0], pendingTag[0]);
+        }});
+
+        LinearLayout c4 = cardBox(root, "Log");
+        Button toggleLog = btn("Show / hide log", false); c4.addView(toggleLog);
+        logView = new TextView(this); logView.setTextSize(11);
+        logView.setTypeface(Typeface.MONOSPACE); logView.setTextColor(muted);
+        logView.setTextIsSelectable(true);
+        logScroll = new ScrollView(this); logScroll.addView(logView);
+        logScroll.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(260)));
+        logScroll.setVisibility(View.GONE);
+        c4.addView(logScroll);
+        toggleLog.setOnClickListener(new View.OnClickListener() {
+            public void onClick(View v) {
+                logScroll.setVisibility(logScroll.getVisibility() == View.VISIBLE ? View.GONE : View.VISIBLE);
+            }
+        });
+
+        setContentView(scroll);
+        refreshForwards();
+
+        start.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            String host = hostField.getText().toString().trim();
+            if (host.isEmpty()) host = "ts-proxy";
+            getSharedPreferences("tsproxy", MODE_PRIVATE).edit()
+                .putString("hostname", host).putBoolean("wakelock", wakeBox.isChecked()).apply();
+            Intent i = new Intent(MainActivity.this, ProxyService.class);
+            i.putExtra("hostname", host);
+            i.putExtra("authkey", keyField.getText().toString().trim());
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+            Toast.makeText(MainActivity.this, "Starting...", Toast.LENGTH_SHORT).show();
+        }});
+        loginBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            String host = hostField.getText().toString().trim();
+            if (host.isEmpty()) host = "ts-proxy";
+            getSharedPreferences("tsproxy", MODE_PRIVATE).edit()
+                .putString("hostname", host).putBoolean("wakelock", wakeBox.isChecked()).apply();
+            lastOpenedUrl = "";
+            Intent i = new Intent(MainActivity.this, ProxyService.class);
+            i.setAction("LOGIN"); i.putExtra("hostname", host);
+            if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+            Toast.makeText(MainActivity.this, "Preparing login page...", Toast.LENGTH_LONG).show();
+        }});
+        openLoginBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            if (LogBus.loginUrl.isEmpty()) {
+                Toast.makeText(MainActivity.this, "No login link yet - tap Login first", Toast.LENGTH_LONG).show();
+            } else openUrl(LogBus.loginUrl);
+        }});
+        logoutBtn.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            Intent i = new Intent(MainActivity.this, ProxyService.class);
+            i.setAction("LOGOUT"); startService(i);
+            Toast.makeText(MainActivity.this, "Logging out...", Toast.LENGTH_SHORT).show();
+        }});
+        stop.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            Intent i = new Intent(MainActivity.this, ProxyService.class);
+            i.setAction("STOP"); startService(i);
+        }});
+        copy.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("proxy", "socks5h://127.0.0.1:1055"));
+            Toast.makeText(MainActivity.this, "Copied socks5h://127.0.0.1:1055", Toast.LENGTH_SHORT).show();
+        }});
+        pSsh.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            addForward(2222, "my-server", 22, "SSH example"); }});
+        pFtp.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            addForward(2121, "my-server", 21, "FTP example"); }});
+        add.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            try {
+                int lp = Integer.parseInt(localField.getText().toString().trim());
+                int rp = Integer.parseInt(remotePortField.getText().toString().trim());
+                String h = remoteHostField.getText().toString().trim();
+                if (h.isEmpty() || lp < 1 || lp > 65535 || rp < 1 || rp > 65535) throw new Exception();
+                addForward(lp, h, rp, labelField.getText().toString().trim());
+            } catch (Exception e) {
+                Toast.makeText(MainActivity.this, "Fill local port, host, remote port correctly", Toast.LENGTH_LONG).show();
+            }
+        }});
+        del.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            try {
+                int lp = Integer.parseInt(localField.getText().toString().trim());
+                List<ForwardManager.Forward> list = ForwardManager.load(MainActivity.this);
+                for (int i = list.size() - 1; i >= 0; i--)
+                    if (list.get(i).localPort == lp) list.remove(i);
+                ForwardManager.save(MainActivity.this, list);
+                refreshForwards(); reloadService();
+                Toast.makeText(MainActivity.this, "Deleted forward " + lp, Toast.LENGTH_SHORT).show();
+            } catch (Exception e) {
+                Toast.makeText(MainActivity.this, "Type local port to delete", Toast.LENGTH_LONG).show();
+            }
+        }});
+        batt.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            try {
+                Intent i = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            } catch (Exception e) {
+                startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            }
+        }});
+        appset.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+            i.setData(Uri.parse("package:" + getPackageName()));
+            startActivity(i);
+        }});
+    }
+
+    private void updateAuthUi() {
+        boolean in = LogBus.enrolled;
+        int loginVis = in ? View.GONE : View.VISIBLE;
+        if (loginBtn != null) loginBtn.setVisibility(loginVis);
+        if (openLoginBtn != null) openLoginBtn.setVisibility(loginVis);
+        if (loginHelp != null) loginHelp.setVisibility(loginVis);
+        if (hostField != null) hostField.setVisibility(loginVis);
+        if (keyField != null) keyField.setVisibility(loginVis);
+        if (logoutBtn != null) logoutBtn.setVisibility(in ? View.VISIBLE : View.GONE);
+    }
+
+    private void openUrl(String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            // Custom Tab hints (browsers that support it open an in-app tab)
+            i.putExtra("android.support.customtabs.extra.TITLE_VISIBILITY", 1);
+            startActivity(i);
+        } catch (Exception e) {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("login", url));
+            Toast.makeText(this, "No browser found - login link copied", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void addForward(int lp, String host, int rp, String lab) {
+        List<ForwardManager.Forward> list = ForwardManager.load(this);
+        for (ForwardManager.Forward f : list) if (f.localPort == lp) {
+            Toast.makeText(this, "Local port " + lp + " already used", Toast.LENGTH_LONG).show(); return;
+        }
+        list.add(new ForwardManager.Forward(lp, host, rp, lab));
+        ForwardManager.save(this, list);
+        refreshForwards(); reloadService();
+        Toast.makeText(this, "Added 127.0.0.1:" + lp + " -> " + host + ":" + rp, Toast.LENGTH_SHORT).show();
+    }
+
+    private void reloadService() {
+        if (!LogBus.running) return;
+        Intent i = new Intent(this, ProxyService.class); i.setAction("RELOAD");
+        startService(i);
+    }
+
+    private void refreshForwards() {
+        List<ForwardManager.Forward> list = ForwardManager.load(this);
+        if (list.isEmpty()) { forwardsView.setText("No forwards yet."); return; }
+        StringBuilder sb = new StringBuilder();
+        for (ForwardManager.Forward f : list) {
+            sb.append("127.0.0.1:").append(f.localPort).append("  ->  ")
+              .append(f.host).append(':').append(f.remotePort);
+            if (!f.label.isEmpty()) sb.append("   ").append(f.label);
+            sb.append('\n');
+        }
+        forwardsView.setText(sb.toString().trim());
+    }
+
+    @Override protected void onResume() { super.onResume(); LogBus.add(this); refreshForwards(); updateAuthUi(); }
+    @Override protected void onPause() { LogBus.remove(this); super.onPause(); }
+
+    public void onLog(final String all) {
+        runOnUiThread(new Runnable() { public void run() {
+            if (logView == null) return;
+            logView.setText(all);
+            statusView.setText((LogBus.running ? "[ON] " : "[OFF] ") + LogBus.status);
+            updateAuthUi();
+            if (accountView != null) {
+                String extra = "";
+                if (!LogBus.enrolled && !LogBus.loginUrl.isEmpty()) {
+                    long age = (System.currentTimeMillis() - LogBus.loginUrlAt) / 1000;
+                    extra = "\nLogin link ready (" + age + "s old) - tap Open login page";
+                }
+                accountView.setText(LogBus.accountInfo + extra);
+            }
+            if (!LogBus.loginUrl.isEmpty() && !LogBus.loginUrl.equals(lastOpenedUrl)) {
+                lastOpenedUrl = LogBus.loginUrl;
+                openUrl(LogBus.loginUrl);
+            }
+            logScroll.post(new Runnable() { public void run() { logScroll.fullScroll(View.FOCUS_DOWN); } });
+        }});
+    }
+}
