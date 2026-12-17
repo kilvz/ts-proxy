@@ -29,7 +29,7 @@ import java.util.List;
 
 public class MainActivity extends Activity implements LogBus.Listener {
     private TextView statusView, logView, forwardsView, accountView;
-    private LinearLayout devicesBox;
+    private LinearLayout devicesBox, forwardsBox;
     private TextView selectedView, resultView;
     private String selectedHost = "";
     private String lastDeviceSig = "";
@@ -141,7 +141,8 @@ public class MainActivity extends Activity implements LogBus.Listener {
         cDev.addView(selectedView);
         final EditText devPort = input("Remote port on device e.g. 22", "", false, true);
         final EditText devLabel = input("Label (optional)", "", false, false);
-        cDev.addView(devPort); cDev.addView(devLabel);
+        final EditText devLocal = input("Local port (blank = auto-assign free port)", "", false, true);
+        cDev.addView(devPort); cDev.addView(devLabel); cDev.addView(devLocal);
         Button createFwd = btn("Create forward - give me a localhost port", true);
         LinearLayout cfRow = new LinearLayout(this); cfRow.addView(createFwd); cDev.addView(cfRow);
         resultView = label("", 18, true, accent);
@@ -157,9 +158,24 @@ public class MainActivity extends Activity implements LogBus.Listener {
             if (rp < 1 || rp > 65535) {
                 Toast.makeText(MainActivity.this, "Enter remote port 1-65535", Toast.LENGTH_LONG).show(); return;
             }
-            int lp = freeLocalPort();
-            if (lp < 0) {
-                Toast.makeText(MainActivity.this, "No free local port found", Toast.LENGTH_LONG).show(); return;
+            int lp;
+            String localText = devLocal.getText().toString().trim();
+            if (localText.isEmpty()) {
+                lp = freeLocalPort();
+                if (lp < 0) {
+                    Toast.makeText(MainActivity.this, "No free local port found", Toast.LENGTH_LONG).show(); return;
+                }
+            } else {
+                try { lp = Integer.parseInt(localText); } catch (Exception e) { lp = -1; }
+                if (lp < 1024 || lp > 65535) {
+                    Toast.makeText(MainActivity.this,
+                        "Local port must be 1024-65535, or blank for auto", Toast.LENGTH_LONG).show(); return;
+                }
+                if (!isLocalPortFree(lp)) {
+                    Toast.makeText(MainActivity.this,
+                        "Local port " + lp + " is already in use - pick another or leave blank",
+                        Toast.LENGTH_LONG).show(); return;
+                }
             }
             String lab = devLabel.getText().toString().trim();
             addForward(lp, selectedHost, rp, lab);
@@ -173,6 +189,8 @@ public class MainActivity extends Activity implements LogBus.Listener {
         LinearLayout c2 = cardBox(root, "Port forwards (for SSH / FTP / any app)");
         c2.addView(label("Other apps connect to 127.0.0.1:localPort on this phone; TS Proxy forwards through your tailnet. Example: SSH app -> 127.0.0.1:2222 reaches my-server:22.", 13, false, muted));
         forwardsView = label("", 14, false, text); c2.addView(forwardsView);
+        forwardsBox = new LinearLayout(this); forwardsBox.setOrientation(LinearLayout.VERTICAL);
+        c2.addView(forwardsBox);
         LinearLayout preset = new LinearLayout(this);
         Button pSsh = btn("+ SSH example", false), pFtp = btn("+ FTP example", false);
         preset.addView(pSsh); preset.addView(pFtp); c2.addView(preset);
@@ -326,6 +344,32 @@ public class MainActivity extends Activity implements LogBus.Listener {
         }});
     }
 
+    private boolean isLocalPortFree(int port) {
+        for (ForwardManager.Forward f : ForwardManager.load(this))
+            if (f.localPort == port) return false;
+        java.net.ServerSocket ss = null;
+        try {
+            ss = new java.net.ServerSocket(port, 1,
+                    java.net.InetAddress.getByName("127.0.0.1"));
+            return true;
+        } catch (Exception e) { return false; }
+        finally { if (ss != null) try { ss.close(); } catch (Exception e) { } }
+    }
+
+    private String schemeFor(ForwardManager.Forward f) {
+        String lab = f.label.toLowerCase();
+        if (f.remotePort == 22 || lab.contains("ssh") || lab.contains("sftp"))
+            return "ssh://127.0.0.1:" + f.localPort;
+        if (f.remotePort == 21 || lab.contains("ftp"))
+            return "ftp://127.0.0.1:" + f.localPort;
+        if (f.remotePort == 443 || lab.contains("https"))
+            return "https://127.0.0.1:" + f.localPort;
+        if (f.remotePort == 80 || f.remotePort == 8080 || lab.contains("http")
+                || lab.contains("web"))
+            return "http://127.0.0.1:" + f.localPort;
+        return "127.0.0.1:" + f.localPort;
+    }
+
     private int freeLocalPort() {
         java.util.Set<Integer> used = new java.util.HashSet<Integer>();
         for (ForwardManager.Forward f : ForwardManager.load(this)) used.add(f.localPort);
@@ -420,15 +464,25 @@ public class MainActivity extends Activity implements LogBus.Listener {
 
     private void refreshForwards() {
         List<ForwardManager.Forward> list = ForwardManager.load(this);
+        if (forwardsBox != null) forwardsBox.removeAllViews();
         if (list.isEmpty()) { forwardsView.setText("No forwards yet."); return; }
-        StringBuilder sb = new StringBuilder();
-        for (ForwardManager.Forward f : list) {
-            sb.append("127.0.0.1:").append(f.localPort).append("  ->  ")
-              .append(f.host).append(':').append(f.remotePort);
-            if (!f.label.isEmpty()) sb.append("   ").append(f.label);
-            sb.append('\n');
+        forwardsView.setText("Tap a forward to copy its connect address:");
+        for (final ForwardManager.Forward f : list) {
+            final String addr = "127.0.0.1:" + f.localPort;
+            final String url = schemeFor(f);
+            String title = addr + "  ->  " + f.host + ":" + f.remotePort
+                    + (f.label.isEmpty() ? "" : "   " + f.label)
+                    + "\n" + url + "   [tap to copy]";
+            Button b = btn(title, false);
+            b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
+            b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                cm.setPrimaryClip(ClipData.newPlainText("forward", url));
+                Toast.makeText(MainActivity.this, "Copied " + url, Toast.LENGTH_SHORT).show();
+            }});
+            LinearLayout r = new LinearLayout(this); r.addView(b);
+            if (forwardsBox != null) forwardsBox.addView(r);
         }
-        forwardsView.setText(sb.toString().trim());
     }
 
     @Override protected void onResume() { super.onResume(); LogBus.add(this); refreshForwards(); updateAuthUi(); lastDeviceSig=""; refreshDevices(); }
