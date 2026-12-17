@@ -37,6 +37,7 @@ public class ProxyService extends Service {
         String action = intent == null ? "" : intent.getAction();
         if ("STOP".equals(action)) { stopAll(); return START_NOT_STICKY; }
         if ("LOGOUT".equals(action)) {
+            if (daemon == null && !LogBus.running) { stopSelf(); return START_NOT_STICKY; }
             new Thread(new Runnable() { public void run() { doLogout(); } }).start();
             return START_STICKY;
         }
@@ -55,24 +56,35 @@ public class ProxyService extends Service {
         }
         if ("RELOAD".equals(action)) {
             if (LogBus.running) { ForwardManager.startAll(this); LogBus.log("[fwd] reloaded: " + ForwardManager.statusSummary()); }
+            else stopSelf();
             return START_STICKY;
         }
         if ("RESTART".equals(action)) {
+            // Restart on a background thread: never sleep on the main thread,
+            // and wait for the old worker to finish so its cleanup cannot
+            // stopSelf() the new instance.
+            final Thread old = worker;
             stopRequested = true;
             if (daemon != null) daemon.destroy();
             ForwardManager.stopAll();
-            // fall through to start again below after short delay via worker check
-            try { Thread.sleep(500); } catch (Exception ignored) {}
-            worker = null;
+            new Thread(new Runnable() { public void run() {
+                try { if (old != null) old.join(10000); } catch (Exception ignored) {}
+                Intent i = new Intent(ProxyService.this, ProxyService.class);
+                i.putExtra("hostname", lastHostname); i.putExtra("authkey", "");
+                if (Build.VERSION.SDK_INT >= 26) startForegroundService(i); else startService(i);
+            } }).start();
+            return START_STICKY;
         }
         final String authKey = intent == null ? lastAuthKey : str(intent.getStringExtra("authkey"));
-        final String hostname = intent == null ? lastHostname : str(intent.getStringExtra("hostname"));
+        final String hostname = intent == null ? getSharedPreferences("tsproxy", MODE_PRIVATE).getString("hostname", lastHostname) : str(intent.getStringExtra("hostname"));
         lastAuthKey = authKey; lastHostname = hostname.isEmpty() ? "ts-proxy" : hostname;
         getSharedPreferences("tsproxy", MODE_PRIVATE).edit()
             .putBoolean("autostart", true).putString("hostname", lastHostname).apply();
         HealthReceiver.schedule(this);
         acquireWakeLock();
-        startForeground(1, notif("Starting tailscaled (userspace, no VPN)..."));
+        if (Build.VERSION.SDK_INT >= 29)
+            startForeground(1, notif("Starting..."), android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        else startForeground(1, notif("Starting..."));
         if (worker != null && worker.isAlive()) { LogBus.log("[app] already running"); return START_STICKY; }
         stopRequested = false;
         worker = new Thread(new Runnable() {
@@ -108,7 +120,7 @@ public class ProxyService extends Service {
 
     private void acquireWakeLock() {
         SharedPreferences p = getSharedPreferences("tsproxy", MODE_PRIVATE);
-        if (!p.getBoolean("wakelock", true)) return;
+        if (!p.getBoolean("wakelock", false)) return;
         try {
             if (wakeLock == null) {
                 PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
@@ -249,12 +261,11 @@ public class ProxyService extends Service {
         if (polling) return;
         polling = true;
         new Thread(new Runnable() { public void run() {
-            long deadline = System.currentTimeMillis() + 24 * 60 * 60 * 1000L;
-            while (!stopRequested && System.currentTimeMillis() < deadline) {
+            while (!stopRequested) {
                 try {
                     refreshAccount(cliBin, sock, files);
                     // keep refreshing the device list while running
-                    Thread.sleep(LogBus.enrolled ? 15000 : 3000);
+                    Thread.sleep(LogBus.enrolled ? 60000 : 3000);
                 } catch (Exception e) { break; }
             }
             polling = false;
@@ -348,6 +359,11 @@ public class ProxyService extends Service {
         StringBuilder sb = new StringBuilder();
         BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream(), "UTF-8"));
         String line;
+        final Process proc = p;
+        Thread killer = new Thread(new Runnable() { public void run() {
+            try { Thread.sleep(20000); proc.destroy(); } catch (Exception ignored) {}
+        } });
+        killer.setDaemon(true); killer.start();
         while ((line = r.readLine()) != null) sb.append(line).append('\n');
         p.waitFor();
         return sb.toString();
@@ -394,6 +410,7 @@ public class ProxyService extends Service {
         LogBus.log("[app] stopping...");
         if (daemon != null) daemon.destroy();
         LogBus.running = false;
+        LogBus.devices = new ArrayList<LogBus.Device>();
         LogBus.status = "Stopped";
         stopForeground(true);
         stopSelf();

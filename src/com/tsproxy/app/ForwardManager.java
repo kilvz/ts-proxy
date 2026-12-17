@@ -9,7 +9,11 @@ import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Semaphore;
 
 public class ForwardManager {
     public static class Forward {
@@ -17,10 +21,14 @@ public class ForwardManager {
         public volatile String state = "stopped";
         ServerSocket server; Thread thread; volatile boolean alive;
         Forward(int l, String h, int r, String lab) { localPort=l; host=h; remotePort=r; label=lab; }
-        public String key() { return localPort+"|"+host+"|"+remotePort+"|"+label; }
+        public String key() { return localPort+"|"+clean(host)+"|"+remotePort+"|"+clean(label); }
+        static String clean(String s) { return s == null ? "" : s.replaceAll("[|\\r\\n]", " ").trim(); }
     }
 
     private static final List<Forward> ACTIVE = new ArrayList<Forward>();
+    private static final Set<Socket> CLIENTS =
+        Collections.newSetFromMap(new ConcurrentHashMap<Socket, Boolean>());
+    private static final Semaphore CONN_LIMIT = new Semaphore(64);
 
     public static synchronized List<Forward> load(Context ctx) {
         SharedPreferences p = ctx.getSharedPreferences("tsproxy", Context.MODE_PRIVATE);
@@ -62,6 +70,8 @@ public class ForwardManager {
             try { if (f.server != null) f.server.close(); } catch (Exception ignored) {}
         }
         ACTIVE.clear();
+        for (Socket s : CLIENTS) try { s.close(); } catch (Exception ignored) {}
+        CLIENTS.clear();
     }
 
     public static synchronized String statusSummary() {
@@ -73,6 +83,11 @@ public class ForwardManager {
               .append(f.remotePort).append(" (").append(f.state).append(')');
         }
         return sb.toString();
+    }
+
+    public static synchronized String activeState(int localPort) {
+        for (Forward f : ACTIVE) if (f.localPort == localPort) return f.state;
+        return "stopped";
     }
 
     private static void serve(final Forward f) {
@@ -91,20 +106,31 @@ public class ForwardManager {
     }
 
     private static void handle(Forward f, Socket client) {
+        if (!CONN_LIMIT.tryAcquire()) {
+            LogBus.log("[fwd] " + f.localPort + " connection limit reached, dropping");
+            try { client.close(); } catch (Exception ignored) {}
+            return;
+        }
+        CLIENTS.add(client);
         Socket upstream = null;
         try {
+            client.setTcpNoDelay(true);
             upstream = socksConnect(f.host, f.remotePort);
+            CLIENTS.add(upstream);
             final Socket up = upstream;
             Thread t = new Thread(new Runnable() {
                 public void run() { pump(client, up); } });
             t.start();
             pump(up, client);
-            t.join(1000);
+            t.join(5000);
         } catch (Exception e) {
             LogBus.log("[fwd] " + f.localPort + "->" + f.host + ":" + f.remotePort + " failed: " + e.getMessage());
         } finally {
+            CLIENTS.remove(client);
+            if (upstream != null) CLIENTS.remove(upstream);
             try { client.close(); } catch (Exception ignored) {}
             try { if (upstream != null) upstream.close(); } catch (Exception ignored) {}
+            CONN_LIMIT.release();
         }
     }
 
@@ -112,7 +138,7 @@ public class ForwardManager {
         try {
             InputStream in = from.getInputStream();
             OutputStream out = to.getOutputStream();
-            byte[] buf = new byte[16384]; int n;
+            byte[] buf = new byte[32768]; int n;
             while ((n = in.read(buf)) > 0) { out.write(buf, 0, n); out.flush(); }
         } catch (Exception ignored) {
         } finally {

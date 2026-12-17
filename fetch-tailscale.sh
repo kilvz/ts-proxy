@@ -16,4 +16,7 @@ mkdir -p "$APP/jniLibs/arm64-v8a"
 cp "$TMP/tailscale_${TS_VERSION}_arm64/tailscaled" "$APP/jniLibs/arm64-v8a/libtailscaled.so"
 cp "$TMP/tailscale_${TS_VERSION}_arm64/tailscale"  "$APP/jniLibs/arm64-v8a/libtailscale-cli.so"
 chmod +x "$APP/jniLibs/arm64-v8a/"*.so
+# Strip symbols: unstripped binaries make the APK ~71 MB, stripped ~49 MB.
+if command -v llvm-strip >/dev/null 2>&1; then llvm-strip "$APP/jniLibs/arm64-v8a/"*.so || true
+elif command -v strip >/dev/null 2>&1; then strip "$APP/jniLibs/arm64-v8a/"*.so || true; fi
 echo "Tailscale $TS_VERSION installed into jniLibs/arm64-v8a/"

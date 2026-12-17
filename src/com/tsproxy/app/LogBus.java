@@ -27,7 +27,7 @@ public class LogBus {
         final String all;
         synchronized (LogBus.class) {
             BUF.append(line).append('\n');
-            if (BUF.length() > 60000) BUF.delete(0, BUF.length() - 60000);
+            if (BUF.length() > 20000) BUF.delete(0, BUF.length() - 20000);
             all = BUF.toString();
         }
         List<Listener> copy;

@@ -36,6 +36,10 @@ second node) or any other VPN.
   below.
 - Modern dark/light UI with adaptive icon. Default state is empty — no
   preloaded hosts, forwards, or keys.
+- v0.7 audit pass: forwards fully close on Stop/Logout, connection cap,
+  calmer status polling (60 s) and log rendering, wake lock off by
+  default, per-forward Delete button, stripped binaries in CI
+  (~49 MB APK instead of ~71 MB).
 
 ## How it works
 
@@ -91,7 +95,7 @@ The first signed local build creates a keystore at
 ### CI and releases
 
 GitHub Actions builds the APK on every push and pull request
-(`.github/workflows/build.yml`). Pushing a tag like `v0.6` runs
+(`.github/workflows/build.yml`). Pushing a tag like `v0.7` runs
 `.github/workflows/release.yml`, which builds and publishes a GitHub Release
 with the APK attached.
 
