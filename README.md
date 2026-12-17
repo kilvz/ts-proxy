@@ -36,6 +36,8 @@ second node) or any other VPN.
   below.
 - Modern dark/light UI with adaptive icon. Default state is empty — no
   preloaded hosts, forwards, or keys.
+- v0.9: forward items redesigned as full-width cards (address, status
+  chip, target, tap-to-copy row, aligned Delete button).
 - v0.8: battery/background status now refreshes live (on return from the
   system popup and while the screen is open) instead of being read once at
   startup; tidier "Always running" section with clearer guidance when a

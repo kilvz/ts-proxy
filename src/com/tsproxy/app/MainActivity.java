@@ -463,18 +463,51 @@ public class MainActivity extends Activity implements LogBus.Listener {
         for (final ForwardManager.Forward f : list) {
             final String addr = "127.0.0.1:" + f.localPort;
             final String url = schemeFor(f);
-            String title = addr + "  ->  " + f.host + ":" + f.remotePort + "  [" + ForwardManager.activeState(f.localPort) + "]"
-                    + (f.label.isEmpty() ? "" : "   " + f.label)
-                    + "\n" + url + "   [tap to copy]";
-            Button b = btn(title, false);
-            b.setGravity(Gravity.LEFT | Gravity.CENTER_VERTICAL);
-            b.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            String state = ForwardManager.activeState(f.localPort);
+
+            // Full-width forward card: title row (address + status chip),
+            // target row, copy row with Delete aligned right on the same row.
+            LinearLayout item = new LinearLayout(this);
+            item.setOrientation(LinearLayout.VERTICAL);
+            item.setBackground(rounded(dark ? 0xFF263238 : 0xFFECEFF1, 14));
+            item.setPadding(dp(14), dp(10), dp(14), dp(10));
+            LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(-1, -2);
+            ilp.setMargins(0, dp(5), 0, dp(5));
+            item.setLayoutParams(ilp);
+            item.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                 ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
                 cm.setPrimaryClip(ClipData.newPlainText("forward", url));
                 Toast.makeText(MainActivity.this, "Copied " + url, Toast.LENGTH_SHORT).show();
             }});
-            Button del = btn("Delete", false);
-            del.setLayoutParams(new LinearLayout.LayoutParams(-2, -2));
+
+            LinearLayout titleRow = new LinearLayout(this);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView title = label(addr, 16, true, text);
+            title.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+            titleRow.addView(title);
+            TextView chip = label(state, 11, true,
+                    "listening".equals(state) ? Color.WHITE : text);
+            chip.setBackground(rounded("listening".equals(state) ? accent
+                    : (dark ? 0xFF37474F : 0xFFCFD8DC), 10));
+            chip.setPadding(dp(8), dp(2), dp(8), dp(2));
+            titleRow.addView(chip);
+            item.addView(titleRow);
+
+            item.addView(label("forwards to  " + f.host + ":" + f.remotePort
+                    + (f.label.isEmpty() ? "" : "   (" + f.label + ")"), 13, false, muted));
+
+            LinearLayout copyRow = new LinearLayout(this);
+            copyRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView copyText = label(url + "   tap to copy", 13, false, accent);
+            copyText.setLayoutParams(new LinearLayout.LayoutParams(0, -2, 1f));
+            copyRow.addView(copyText);
+            Button del = new Button(this);
+            del.setText("Delete"); del.setAllCaps(false);
+            del.setTextColor(0xFFDC2626); del.setTextSize(13);
+            del.setBackground(rounded(dark ? 0xFF37474F : 0xFFCFD8DC, 10));
+            del.setMinHeight(dp(36)); del.setMinimumHeight(dp(36));
+            del.setPadding(dp(14), 0, dp(14), 0);
+            del.setLayoutParams(new LinearLayout.LayoutParams(-2, dp(36)));
             del.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
                 List<ForwardManager.Forward> list = ForwardManager.load(MainActivity.this);
                 for (int i = list.size() - 1; i >= 0; i--)
@@ -483,8 +516,10 @@ public class MainActivity extends Activity implements LogBus.Listener {
                 refreshForwards(); reloadService();
                 Toast.makeText(MainActivity.this, "Deleted " + addr, Toast.LENGTH_SHORT).show();
             }});
-            LinearLayout r = new LinearLayout(this); r.addView(b); r.addView(del);
-            if (forwardsBox != null) forwardsBox.addView(r);
+            copyRow.addView(del);
+            item.addView(copyRow);
+
+            if (forwardsBox != null) forwardsBox.addView(item);
         }
     }
 
