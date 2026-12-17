@@ -26,6 +26,7 @@ echo "platform:    $PLATFORM"
 if [ ! -f "$APP/jniLibs/arm64-v8a/libtailscaled.so" ]; then
   "$APP/fetch-tailscale.sh"
 fi
+"$APP/fetch-jsch.sh"
 
 mkdir -p "$APP/assets"
 rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/res" "$WORK/gen" "$(dirname "$OUT")"
@@ -34,9 +35,9 @@ rm -rf "$WORK"; mkdir -p "$WORK/classes" "$WORK/dex" "$WORK/res" "$WORK/gen" "$(
   --manifest "$APP/AndroidManifest.xml" -A "$APP/assets" \
   --java "$WORK/gen" \
   --min-sdk-version 26 --target-sdk-version 36 "$WORK/res/res.zip"
-javac -source 8 -target 8 -encoding US-ASCII -nowarn -cp "$PLATFORM" \
+javac -source 8 -target 8 -encoding US-ASCII -nowarn -cp "$PLATFORM:$APP/libs/jsch.jar" \
   -d "$WORK/classes" $(find "$APP/src" "$WORK/gen" -name "*.java")
-"$BT/d8" --lib "$PLATFORM" --min-api 26 --output "$WORK/dex" $(find "$WORK/classes" -name "*.class")
+"$BT/d8" --lib "$PLATFORM" --min-api 26 --output "$WORK/dex" $(find "$WORK/classes" -name "*.class") "$APP/libs/jsch.jar"
 cp "$WORK/app-unsigned.apk" "$WORK/app.apk"
 (cd "$WORK/dex" && zip -q "$WORK/app.apk" classes.dex)
 # native libs stored uncompressed so extractNativeLibs extracts executable files

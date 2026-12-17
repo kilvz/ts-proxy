@@ -31,6 +31,9 @@ jobs:
       - name: Fetch pinned Tailscale binaries
         run: ./fetch-tailscale.sh
 
+      - name: Fetch pinned JSch jar
+        run: ./fetch-jsch.sh
+
       - name: Build APK (signed if secrets present, else unsigned)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}

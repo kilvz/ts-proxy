@@ -1,6 +1,8 @@
 package com.tsproxy.app;
 
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.content.DialogInterface;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
@@ -198,6 +200,160 @@ public class MainActivity extends Activity implements LogBus.Listener {
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("forward", addr));
             Toast.makeText(MainActivity.this, addr + " copied", Toast.LENGTH_LONG).show();
+        }});
+
+
+        LinearLayout cHermes = cardBox(root, "Hermes setup helper");
+        cHermes.addView(label("Tap your Hermes device above, enter its SSH login, and TS Proxy "
+                + "creates the SSH forward and fetches the Hermes session token for you. "
+                + "The password is used once and never stored.", 13, false, muted));
+        final EditText hermesUser = input("SSH username", "", false, false);
+        final EditText hermesPass = input("SSH password (not stored)", "", true, false);
+        final EditText hermesPort = input("Hermes gateway port", "9120", false, true);
+        cHermes.addView(hermesUser); cHermes.addView(hermesPass); cHermes.addView(hermesPort);
+        final CheckBox hermesCreate = new CheckBox(this);
+        hermesCreate.setText("Create token on server if missing");
+        hermesCreate.setTextColor(text);
+        cHermes.addView(hermesCreate);
+        final TextView hermesResult = label("", 14, false, text);
+        hermesResult.setTextIsSelectable(true);
+        final String[] hermesToken = {""};
+        final String[] hermesFields = {""};
+        LinearLayout hermesRow = new LinearLayout(this);
+        Button hermesFetch = btn("Fetch Hermes token", true);
+        final Button hermesCopyToken = btn("Copy token", false);
+        final Button hermesCopyFields = btn("Copy fields", false);
+        hermesCopyToken.setVisibility(View.GONE);
+        hermesCopyFields.setVisibility(View.GONE);
+        hermesRow.addView(hermesFetch);
+        cHermes.addView(hermesRow);
+        LinearLayout hermesRow2 = new LinearLayout(this);
+        hermesRow2.addView(hermesCopyToken); hermesRow2.addView(hermesCopyFields);
+        cHermes.addView(hermesRow2);
+        cHermes.addView(hermesResult);
+        hermesCopyToken.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("hermes-token", hermesToken[0]));
+            Toast.makeText(MainActivity.this, "Hermes token copied - paste it into the Hermes app", Toast.LENGTH_LONG).show();
+        }});
+        hermesCopyFields.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+            cm.setPrimaryClip(ClipData.newPlainText("hermes-fields", hermesFields[0]));
+            Toast.makeText(MainActivity.this, "Hermes connection fields copied", Toast.LENGTH_LONG).show();
+        }});
+        hermesFetch.setOnClickListener(new View.OnClickListener() { public void onClick(View v) {
+            final String host = selectedHost;
+            if (host.isEmpty()) {
+                Toast.makeText(MainActivity.this, "Tap your Hermes device in the list above first", Toast.LENGTH_LONG).show();
+                return;
+            }
+            final String user = hermesUser.getText().toString().trim();
+            if (user.isEmpty()) {
+                Toast.makeText(MainActivity.this, "Enter the SSH username", Toast.LENGTH_LONG).show();
+                return;
+            }
+            int gp;
+            try { gp = Integer.parseInt(hermesPort.getText().toString().trim()); }
+            catch (Exception e) { gp = -1; }
+            if (gp < 1 || gp > 65535) {
+                Toast.makeText(MainActivity.this, "Enter the Hermes gateway port (e.g. 9120)", Toast.LENGTH_LONG).show();
+                return;
+            }
+            final int gatewayPort = gp;
+            final char[] password = hermesPass.getText().toString().toCharArray();
+            hermesPass.setText("");
+            if (password.length == 0) {
+                Toast.makeText(MainActivity.this, "Enter the SSH password", Toast.LENGTH_LONG).show();
+                return;
+            }
+            // Reuse an existing SSH forward to this host, else create one
+            // (prefer 20000 so the Hermes app settings stay stable).
+            int localSsh = -1;
+            for (ForwardManager.Forward f : ForwardManager.load(MainActivity.this))
+                if (f.host.equals(host) && f.remotePort == 22) localSsh = f.localPort;
+            if (localSsh < 0) {
+                localSsh = isLocalPortFree(20000) ? 20000 : freeLocalPort();
+                if (localSsh < 0) {
+                    Toast.makeText(MainActivity.this, "No free local port for the SSH forward", Toast.LENGTH_LONG).show();
+                    java.util.Arrays.fill(password, '\0');
+                    return;
+                }
+                addForward(localSsh, host, 22, "Hermes SSH");
+            }
+            final int sshLocal = localSsh;
+            hermesResult.setText("Connecting to " + host + " over SSH through your tailnet...");
+            hermesCopyToken.setVisibility(View.GONE);
+            hermesCopyFields.setVisibility(View.GONE);
+            final String knownFp = getSharedPreferences("tsproxy", MODE_PRIVATE)
+                    .getString("hermesHostKey_" + host, "");
+            HermesHelper.fetch(host, user, password, gatewayPort, hermesCreate.isChecked(),
+                    knownFp,
+                    new HermesHelper.HostKeyConfirm() {
+                        public boolean confirm(final String fingerprint, String prompt) {
+                            final boolean[] decision = {false};
+                            final java.util.concurrent.CountDownLatch latch =
+                                    new java.util.concurrent.CountDownLatch(1);
+                            runOnUiThread(new Runnable() { public void run() {
+                                String msg = (knownFp.isEmpty()
+                                        ? "First connection to " + host + ".\n\n"
+                                        : "WARNING: the host key for " + host + " has CHANGED. "
+                                                + "Only continue if you reinstalled the server.\n\n")
+                                        + "SSH host key fingerprint:\n" + fingerprint
+                                        + "\n\nTrust this server and fetch the Hermes token?";
+                                new AlertDialog.Builder(MainActivity.this)
+                                        .setTitle("Verify SSH host key")
+                                        .setMessage(msg)
+                                        .setPositiveButton("Trust", new DialogInterface.OnClickListener() {
+                                            public void onClick(DialogInterface d, int w) {
+                                                decision[0] = true; latch.countDown();
+                                            }})
+                                        .setNegativeButton("Cancel", new DialogInterface.OnClickListener() {
+                                            public void onClick(DialogInterface d, int w) {
+                                                latch.countDown();
+                                            }})
+                                        .setOnCancelListener(new DialogInterface.OnCancelListener() {
+                                            public void onCancel(DialogInterface d) { latch.countDown(); }
+                                        })
+                                        .show();
+                            }});
+                            try { latch.await(120, java.util.concurrent.TimeUnit.SECONDS); }
+                            catch (Exception e) { }
+                            return decision[0];
+                        }
+                    },
+                    new HermesHelper.Callback() {
+                        public void onResult(final String token, final boolean serveOk,
+                                             final String fingerprint) {
+                            java.util.Arrays.fill(password, '\0');
+                            runOnUiThread(new Runnable() { public void run() {
+                                if (!fingerprint.isEmpty())
+                                    getSharedPreferences("tsproxy", MODE_PRIVATE).edit()
+                                            .putString("hermesHostKey_" + host, fingerprint).apply();
+                                hermesToken[0] = token;
+                                hermesFields[0] = "Hermes app fields:\n"
+                                        + "SSH host: 127.0.0.1\nSSH port: " + sshLocal + "\n"
+                                        + "SSH user: " + user + "\n"
+                                        + "Gateway host: 127.0.0.1\nGateway port: " + gatewayPort + "\n"
+                                        + "Sign-in method: Token";
+                                hermesResult.setText(hermesFields[0]
+                                        + "\nSession token: " + token
+                                        + (serveOk
+                                                ? "\n\nHermes serve is listening on port " + gatewayPort
+                                                        + " - paste the token into the Hermes app and Connect."
+                                                : "\n\nWARNING: nothing is listening on port " + gatewayPort
+                                                        + " on " + host + ". Start it there with:\n"
+                                                        + "hermes serve --host 127.0.0.1 --port " + gatewayPort));
+                                hermesCopyToken.setVisibility(View.VISIBLE);
+                                hermesCopyFields.setVisibility(View.VISIBLE);
+                            }});
+                        }
+                        public void onError(final String message) {
+                            java.util.Arrays.fill(password, '\0');
+                            runOnUiThread(new Runnable() { public void run() {
+                                hermesResult.setText(message);
+                            }});
+                        }
+                    });
         }});
 
         LinearLayout c2 = cardBox(root, "Port forwards (for SSH / FTP / any app)");

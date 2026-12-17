@@ -9,3 +9,4 @@ tsbin/
 *.keystore.pass
 *.jks
 local.properties
+libs/
